@@ -197,12 +197,20 @@ class Store:
             return {r['tmdb_id']: r for r in db.execute('SELECT * FROM catalog_display')}
 
     def save_poster(self, tmdb_id: int, poster: str, checked: int) -> None:
+        self.save_posters([(tmdb_id, poster, checked)])
+
+    def save_posters(self, rows) -> None:
         with self.db() as db:
-            db.execute('''INSERT INTO catalog_display (tmdb_id, poster, poster_checked)
+            db.executemany('''INSERT INTO catalog_display (tmdb_id, poster, poster_checked)
                     VALUES (?, ?, ?) ON CONFLICT(tmdb_id) DO UPDATE SET
                        poster=COALESCE(NULLIF(catalog_display.poster, ''), excluded.poster),
                        poster_checked=excluded.poster_checked
-                    ''', (tmdb_id, poster, checked))
+                    ''', rows)
+
+    def reset_legacy_poster_misses(self) -> None:
+        with self.db() as db:
+            if db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('poster_retry_v022', '1')").rowcount:
+                db.execute("UPDATE catalog_display SET poster_checked=0 WHERE poster=''")
 
 
 class Engine:

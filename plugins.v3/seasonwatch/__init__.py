@@ -6,9 +6,11 @@ import re
 from datetime import datetime
 from threading import Lock
 from time import time
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from app.chain.subscribe import SubscribeChain
 from app.chain.tmdb import TmdbChain
 from app.schemas.types import EventType, MediaSource, MediaType, MessageType, NotificationChannel
@@ -26,7 +28,7 @@ try:
 except ImportError:
     from app.log import logger
 
-from .core import Engine, Store, parse_watchlist
+from .core import Engine, Store, _field, parse_watchlist
 from .catalog import Inventory, positive, poster_path, season_poster, watch_selection
 from .sources import load_library_paths, read_local_library, read_media_servers, read_subscriptions
 
@@ -50,7 +52,8 @@ DEFAULTS = {
 }
 
 CARDS_PER_PAGE = 6
-POSTER_RETRY_SECONDS = 7 * 86400
+POSTER_RETRY_SECONDS = 6 * 3600
+POSTER_BATCH = 6
 
 STATUS = {
     'pending': '待确认', 'ready': '待建订阅', 'approved': '已同意，待建订阅',
@@ -62,7 +65,7 @@ class SeasonWatch(_PluginBase):
     plugin_name = '剧集新季追订'
     plugin_desc = '按 TMDB 巡检整剧名单，开播时自动按季追订，或通过企业微信文字确认。'
     plugin_icon = ''
-    plugin_version = '0.2.1'
+    plugin_version = '0.2.2'
     plugin_author = 'SeasonWatch'
     author_url = ''
     plugin_config_prefix = 'seasonwatch_'
@@ -70,6 +73,7 @@ class SeasonWatch(_PluginBase):
     auth_level = 1
 
     _scan_lock = Lock()
+    _poster_lock = Lock()
     _enabled = False
     _error = ''
     _store = None
@@ -104,6 +108,7 @@ class SeasonWatch(_PluginBase):
             if self._recipient.lower() == '@all':
                 raise ValueError('不能使用 @all，请填写一个企业微信成员 UserID')
             self._store = Store(self.get_data_path() / 'seasonwatch.sqlite3')
+            self._store.reset_legacy_poster_misses()
             self._watches = self._current_watches()
             if self._config['enabled'] and not self._config['preview'] and not self._recipient:
                 catalog_confirm = (self._config['catalog_enabled'] is True and
@@ -140,6 +145,10 @@ class SeasonWatch(_PluginBase):
         return [{
             'id': 'SeasonWatchScan', 'name': '剧集新季追订 · 扫描 TMDB',
             'trigger': self._trigger, 'func': self.scan, 'kwargs': {},
+        }, {
+            'id': 'SeasonWatchPosters', 'name': '剧集新季追订 · 补齐海报',
+            'trigger': IntervalTrigger(minutes=5, timezone=self._timezone),
+            'func': self.refresh_posters, 'kwargs': {},
         }]
 
     def _current_watches(self):
@@ -183,46 +192,63 @@ class SeasonWatch(_PluginBase):
         )
 
     def _lookup_seasons(self, tmdb_id):
-        if self._scan_posters is not None:
-            self._scan_posters[tmdb_id] = ''
         seasons = TmdbChain().tmdb_seasons(tmdbid=tmdb_id)
         if self._scan_posters is not None and isinstance(seasons, (list, tuple)):
             try:
-                self._scan_posters[tmdb_id] = season_poster(seasons)
+                if image := season_poster(seasons):
+                    self._scan_posters[tmdb_id] = image
             except Exception:
                 pass  # Artwork should never affect subscription decisions.
         return seasons
 
-    def _refresh_missing_posters(self):
-        # Best effort, outside monitoring decisions and never on opening the form.
-        now = int(time())
-        if now - int(self._store.meta('poster_attempted') or '0') < 900:
+    @staticmethod
+    def _lookup_poster(tmdb_id):
+        # Use MoviePilot's TMDB identity lookup so its metadata configuration and
+        # cache are reused. Only public TMDB image paths are accepted.
+        try:
+            from app.chain.media import MediaChain
+            media = MediaChain().recognize_media(
+                mtype=MediaType.TV, media_source=MediaSource.TMDB, media_id=str(tmdb_id), cache=True,
+            )
+            if image := poster_path(_field(media, 'poster_path')):
+                return image
+        except Exception:
+            pass
+        return season_poster(TmdbChain().tmdb_seasons(tmdbid=tmdb_id))
+
+    def refresh_posters(self):
+        # A small independent job fills even unconfirmed/excluded cards without
+        # making the settings dialog or the subscription schedule wait on I/O.
+        if not self._enabled or not self._poster_lock.acquire(blocking=False):
             return
-        display = self._store.catalog_display()
-        ids = dict.fromkeys([*(row['tmdb_id'] for row in self._store.catalog()), *self._manual_watches])
-        due = [tmdb_id for tmdb_id in ids if self._config.get(f'follow_{tmdb_id}') is not False
-               and (tmdb_id not in display or (
-            not poster_path(display[tmdb_id]['poster'])
-            and now - display[tmdb_id]['poster_checked'] >= POSTER_RETRY_SECONDS
-        ))]
-        if not due:
-            return
-        self._store.save_meta('poster_attempted', str(now))
-        extra_lookups = 0
-        for tmdb_id in due[:4]:
-            if not self._enabled:
-                return
-            if tmdb_id in self._scan_posters:
-                image = self._scan_posters[tmdb_id]
-            elif tmdb_id not in self._watches and extra_lookups < 2:
-                extra_lookups += 1
+        try:
+            now = int(time())
+            display = self._store.catalog_display()
+            ids = dict.fromkeys([*(row['tmdb_id'] for row in self._store.catalog()), *self._manual_watches])
+            due = []
+            for tmdb_id in ids:
+                row = display.get(tmdb_id)
+                if row and poster_path(row['poster']):
+                    continue
+                checked = row['poster_checked'] if row else 0
+                if now - checked >= POSTER_RETRY_SECONDS:
+                    due.append((checked, tmdb_id))
+            # Prefer cards never attempted; a failed card cannot starve others.
+            due.sort(key=lambda item: item[0])
+            for _, tmdb_id in due[:POSTER_BATCH]:
+                if not self._enabled:
+                    return
                 try:
-                    image = season_poster(TmdbChain().tmdb_seasons(tmdbid=tmdb_id))
+                    image = self._lookup_poster(tmdb_id)
                 except Exception:
-                    image = ''
-            else:
-                continue
-            self._store.save_poster(tmdb_id, image, now)
+                    # Retry temporarily broken lookups in 15 minutes.
+                    self._store.save_poster(tmdb_id, '', now - POSTER_RETRY_SECONDS + 900)
+                    continue
+                self._store.save_poster(tmdb_id, image, now)
+        except Exception:
+            logger.warning('剧集新季追订海报缓存刷新失败，使用已有海报或占位。')
+        finally:
+            self._poster_lock.release()
 
     @staticmethod
     def _subscribe(watch, season):
@@ -252,7 +278,8 @@ class SeasonWatch(_PluginBase):
             report = f'{now.isoformat(timespec="seconds")} · {"预览" if preview else "正式"}\n' + '\n'.join(lines or ['没有要检查的剧集。'])
             self._store.save_report(report)
             try:
-                self._refresh_missing_posters()
+                self._store.save_posters((tmdb_id, image, int(time()))
+                                        for tmdb_id, image in self._scan_posters.items())
             except Exception:
                 logger.warning('剧集新季追订海报缓存刷新失败，使用已有海报或占位。')
             logger.info('剧集新季追订巡检结束：{} 部剧，{} 条记录（预览={}）', len(self._watches), len(lines), preview)
@@ -357,10 +384,10 @@ class SeasonWatch(_PluginBase):
         if not rows and not manual:
             return fields + [self._text('还没有候选。启用定时巡检和媒体库候选，保存后等一轮，再重新打开配置。')]
         fields += [
-            {'component': 'h3', 'props': {'class': 'text-h6'}, 'text': '剧集监控名单'},
-            self._text('媒体库显示最近读取到的实有季集，不是完整度或实时状态；插件检查范围只表示从哪一季起检查，不代表该季已入库。'),
-            self._text('书签是监控开关，取消后要保存。关闭只停止插件以后追新，不删除已有文件、订阅或下载任务。'),
-            self._text('确认名单适用于所有分页。媒体库候选须先确认一批；之后可选择自动加入未来新入库的剧。'),
+            {'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'},
+            self._text('「起追」是检查起点，不代表该季已入库。取消书签并保存，只停止以后追新，不删除已有文件或订阅。',
+                       **{'class': 'text-caption text-medium-emphasis'}),
+            self._text('确认名单对所有页面生效。', **{'class': 'text-caption text-medium-emphasis'}),
         ]
         cards = []
         display = self._store.catalog_display()
@@ -402,7 +429,7 @@ class SeasonWatch(_PluginBase):
         # The host renderer binds both components to the same form model, so
         # bookmarks on another page stay in that model until the dialog is saved.
         return [
-            self._text(f'共 {len(cards)} 部 · 每页 {CARDS_PER_PAGE} 部'),
+            self._text(f'共 {len(cards)} 部 · 每页 {CARDS_PER_PAGE} 部', **{'class': 'text-caption text-medium-emphasis'}),
             {'component': 'VPagination', 'props': {
                 'model': 'catalog_page', 'length': len(grids), 'totalVisible': 3,
                 'density': 'compact', 'aria-label': '剧集监控名单分页',
@@ -415,37 +442,59 @@ class SeasonWatch(_PluginBase):
         ]
 
     def _poster(self, title, image):
-        placeholder = {'component': 'div', 'props': {
-            'class': 'd-flex flex-column align-center justify-center bg-surface-variant text-caption rounded',
-            'style': 'width: 78px; height: 117px; gap: 4px;',
-        }, 'content': [
-            {'component': 'VIcon', 'props': {'icon': 'mdi-image-outline', 'aria-hidden': 'true'}},
-            {'component': 'span', 'text': '暂无海报'},
-        ]}
+        def placeholder(label):
+            return {'component': 'div', 'props': {
+                'class': 'd-flex flex-column align-center justify-center bg-surface-variant rounded',
+                'style': 'width: 64px; height: 96px; gap: 3px; font-size: 11px;',
+            }, 'content': [
+                {'component': 'VIcon', 'props': {'icon': 'mdi-image-outline', 'size': 18, 'aria-hidden': 'true'}},
+                {'component': 'span', 'text': label},
+            ]}
+
         path = poster_path(image)
         if not path:
-            return placeholder
-        return {'component': 'VImg', 'props': {
-            'src': f'https://image.tmdb.org/t/p/w185{path}', 'alt': f'{title} 海报',
-            'width': 78, 'height': 117, 'aspectRatio': 2 / 3, 'cover': True,
+            return placeholder('暂无海报')
+        direct = f'https://image.tmdb.org/t/p/w185{path}'
+        # If a browser cannot reach TMDB, fall back to MoviePilot's same-origin
+        # image proxy using its normal resource cookie, not an API key in the URL.
+        prefix = '/api/v1'
+        try:
+            from app.sdk.config import settings
+            configured = str(settings.API_V1_STR).rstrip('/')
+            if re.fullmatch(r'(?:/[A-Za-z0-9_-]+)+', configured):
+                prefix = configured
+        except (ImportError, AttributeError):
+            pass
+        proxy = f'{prefix}/system/img/1?{urlencode({"imgurl": direct, "cache": "true"})}'
+        props = {
+            'alt': f'{title} 海报',
+            'width': 64, 'height': 96, 'aspectRatio': 2 / 3, 'cover': True,
             'class': 'rounded', 'referrerpolicy': 'no-referrer',
-        }, 'slots': {'placeholder': placeholder, 'error': placeholder}}
+        }
+        return {'component': 'VImg', 'props': {**props, 'src': direct}, 'slots': {
+            'placeholder': placeholder('加载中'),
+            'error': {'component': 'VImg', 'props': {**props, 'src': proxy}, 'slots': {
+                'placeholder': placeholder('加载中'), 'error': placeholder('加载失败'),
+            }},
+        }}
 
     def _show_card(self, defaults, tmdb_id, title, first, library, detail, image):
         key = f'follow_{tmdb_id}'
         defaults[key] = True
-        return {'component': 'VCol', 'props': {'cols': 12, 'sm': 6}, 'content': [
-            {'component': 'VCard', 'props': {'variant': 'outlined', 'class': 'h-100 pa-3 d-flex ga-3'}, 'content': [
+        bookmark = self._component('VCheckbox', key, '监控新季', color='primary',
+                                   trueIcon='mdi-bookmark', falseIcon='mdi-bookmark-outline',
+                                   density='compact', hideDetails=True,
+                                   **{'aria-label': f'{title}：监控新季'})
+        bookmark['slots'] = {'label': {'component': 'span', 'props': {'class': 'text-caption'}, 'text': '监控新季'}}
+        return {'component': 'VCol', 'props': {'cols': 12, 'sm': 6, 'lg': 4}, 'content': [
+            {'component': 'VCard', 'props': {'variant': 'outlined', 'class': 'h-100 pa-2 d-flex ga-2'}, 'content': [
                 {'component': 'div', 'props': {'class': 'flex-shrink-0'}, 'content': [self._poster(title, image)]},
                 {'component': 'div', 'props': {'style': 'min-width: 0; flex: 1;'}, 'content': [
-                    {'component': 'h4', 'props': {'class': 'font-weight-bold mb-2', 'style': 'overflow-wrap: anywhere;'}, 'text': title},
-                    self._text(f'媒体库 · {library or "未读取到入库季集"}', **{'class': 'text-body-2 mb-1'}),
-                    self._text(f'插件检查范围 · 从 S{first:02d} 起检查', **{'class': 'text-body-2 text-primary mb-1'}),
-                    *([self._text(detail, **{'class': 'text-caption mb-1'})] if detail else []),
-                    self._component('VCheckbox', key, '监控新季', color='primary',
-                                    trueIcon='mdi-bookmark', falseIcon='mdi-bookmark-outline',
-                                    density='compact', hideDetails=True,
-                                    **{'aria-label': f'{title}：监控新季'}),
+                    {'component': 'h4', 'props': {'class': 'text-subtitle-2 font-weight-bold mb-1', 'style': 'overflow-wrap: anywhere;'}, 'text': title},
+                    self._text(f'媒体库 · {library or "未读取到入库季集"}', **{'class': 'text-caption text-medium-emphasis'}),
+                    self._text(f'起追 · 从 S{first:02d} 检查', **{'class': 'text-caption text-primary'}),
+                    *([self._text(detail, **{'class': 'text-caption text-medium-emphasis'})] if detail else []),
+                    bookmark,
                 ]},
             ]},
         ]}
@@ -483,7 +532,10 @@ class SeasonWatch(_PluginBase):
             if getattr(self, '_config', {}).get('catalog_enabled') is True:
                 rows = self._store.catalog()
                 report = self._store.meta('catalog_report') or '还没有扫描媒体库。'
-                items.append(self._text(f'媒体库候选 · {len(rows)} 部\n{report}'))
+                display = self._store.catalog_display()
+                ready = sum(bool(poster_path(display[row['tmdb_id']]['poster']))
+                            for row in rows if row['tmdb_id'] in display)
+                items.append(self._text(f'媒体库候选 · {len(rows)} 部\n{report}\n海报地址已找到：{ready}/{len(rows)}'))
             items.append(self._text(f'最近巡检\n{self._store.report()}'))
             lines = []
             for row in self._store.records(60):

@@ -8,6 +8,7 @@ import unittest
 from enum import Enum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import MagicMock, patch
 
 PACKAGE = Path(__file__).resolve().parents[1] / 'plugins.v3' / 'seasonwatch'
@@ -41,10 +42,14 @@ class AdapterTest(unittest.TestCase):
         self.episode_lookup = MagicMock(return_value=[])
         self.create = MagicMock(return_value=(17, ''))
         self.cron = MagicMock()
+        self.interval = MagicMock()
+        self.media_lookup = MagicMock(return_value=None)
         self.subscribe_chain = MagicMock(return_value=SimpleNamespace(add=self.create))
         self.tmdb_chain = MagicMock(return_value=SimpleNamespace(tmdb_seasons=self.season_lookup, tmdb_episodes=self.episode_lookup))
         sdk = {
             'apscheduler.triggers.cron': {'CronTrigger': self.cron},
+            'apscheduler.triggers.interval': {'IntervalTrigger': self.interval},
+            'app.chain.media': {'MediaChain': lambda: SimpleNamespace(recognize_media=self.media_lookup)},
             'app.chain.subscribe': {'SubscribeChain': self.subscribe_chain},
             'app.chain.tmdb': {'TmdbChain': self.tmdb_chain},
             'app.schemas.types': {
@@ -164,14 +169,20 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual([len(list(components([page], 'VCard'))) for page in (first, second)], [6, 1])
         card = next(components([first], 'VCard'))
         self.assertIn('媒体库 · S01 已入库 10 集', str(card))
-        self.assertIn('插件检查范围 · 从 S02 起检查', str(card))
+        self.assertIn('起追 · 从 S02 检查', str(card))
         self.assertNotIn('S02 已入库', str(card))
         poster, = components([card], 'VImg')
         self.assertEqual(poster['props']['src'], 'https://image.tmdb.org/t/p/w185/public.jpg')
-        self.assertIn('暂无海报', str(poster['slots']['error']))
+        proxy = poster['slots']['error']
+        query = urlsplit(proxy['props']['src'])
+        self.assertEqual(query.path, '/api/v1/system/img/1')
+        self.assertEqual(parse_qs(query.query)['imgurl'], [poster['props']['src']])
+        self.assertIn('加载失败', str(proxy['slots']['error']))
+        self.assertEqual(poster['props']['width'], 64)
         self.assertIn('暂无海报', str(second))
         bookmark, = components([card], 'VCheckbox')
         self.assertEqual((bookmark['props']['label'], bookmark['props']['model']), ('监控新季', 'follow_118357'))
+        self.assertEqual(bookmark['slots']['label']['props']['class'], 'text-caption')
         self.assertTrue(defaults['follow_118357'])
         self.assertTrue(defaults['follow_6'])
         self.assertIn('不删除已有文件', str(form))
@@ -190,6 +201,39 @@ class AdapterTest(unittest.TestCase):
         self.season_lookup.assert_called_once_with(tmdbid=123)
         self.assertEqual(self.plugin._store.catalog_display()[123]['poster'], '/art.jpg')
         self.create.assert_not_called()
+
+    def test_poster_job_retries_old_misses_and_ignores_monitoring_bookmark(self):
+        self.configure(watchlist='123 | 4', follow_123=False, catalog_enabled=True)
+        module = sys.modules[type(self.plugin).__module__]
+        self.plugin._store.save_poster(123, '', int(module.time()))
+        with self.plugin._store.db() as db:
+            db.execute("DELETE FROM meta WHERE key='poster_retry_v022'")
+        self.configure(watchlist='123 | 4', follow_123=False, catalog_enabled=True)
+        self.media_lookup.return_value = SimpleNamespace(poster_path='https://image.tmdb.org/t/p/original/poster.jpg')
+        job = self.plugin.get_service()[1]
+        self.assertEqual(job['id'], 'SeasonWatchPosters')
+        job['func']()
+        self.media_lookup.assert_called_once_with(mtype='tv', media_source='themoviedb', media_id='123', cache=True)
+        self.season_lookup.assert_not_called()
+        self.assertEqual(self.plugin._store.catalog_display()[123]['poster'], '/poster.jpg')
+        self.create.assert_not_called()
+
+    def test_poster_job_limits_requests_and_prioritizes_unchecked_candidates(self):
+        self.configure(watchlist='', catalog_enabled=True)
+        module = sys.modules[type(self.plugin).__module__]
+        inventory = module.Inventory()
+        for tmdb_id in range(1, 10):
+            inventory.add_owned(tmdb_id, str(tmdb_id), {1: [1]})
+        self.plugin._store.save_catalog(inventory.rows(), display_rows=inventory.display_rows())
+        self.plugin._store.save_poster(1, '', int(module.time()) - module.POSTER_RETRY_SECONDS - 1)
+        self.media_lookup.return_value = SimpleNamespace(poster_path='https://private.example/hello.jpg')
+        self.season_lookup.return_value[0].poster_path = '/regular.jpg'
+        self.plugin.refresh_posters()
+        self.assertEqual(self.media_lookup.call_count, module.POSTER_BATCH)
+        self.assertEqual(self.media_lookup.call_args_list[0].kwargs['media_id'], '2')
+        self.assertEqual(self.plugin._store.catalog_display()[2]['poster'], '/regular.jpg')
+        self.assertEqual(self.plugin._store.catalog_display()[1]['poster'], '')
+        self.assertEqual(self.create.call_count, 0)
 
 
 if __name__ == '__main__':
