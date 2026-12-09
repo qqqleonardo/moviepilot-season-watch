@@ -196,6 +196,15 @@ class Store:
         with self.db() as db:
             return {r['tmdb_id']: r for r in db.execute('SELECT * FROM catalog_display')}
 
+    def has_catalog_show(self, tmdb_id: int) -> bool:
+        with self.db() as db:
+            return db.execute('SELECT 1 FROM catalog WHERE tmdb_id=?', (tmdb_id,)).fetchone() is not None
+
+    def poster_entry(self, tmdb_id: int):
+        with self.db() as db:
+            return db.execute('SELECT poster, poster_checked FROM catalog_display WHERE tmdb_id=?',
+                              (tmdb_id,)).fetchone()
+
     def save_poster(self, tmdb_id: int, poster: str, checked: int) -> None:
         self.save_posters([(tmdb_id, poster, checked)])
 
@@ -209,7 +218,7 @@ class Store:
 
     def reset_legacy_poster_misses(self) -> None:
         with self.db() as db:
-            if db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('poster_retry_v022', '1')").rowcount:
+            if db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('poster_on_demand_v023', '1')").rowcount:
                 db.execute("UPDATE catalog_display SET poster_checked=0 WHERE poster=''")
 
 

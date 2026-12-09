@@ -1,16 +1,14 @@
 """MoviePilot V3 integration for the SeasonWatch plugin."""
 from __future__ import annotations
 
-import os
 import re
 from datetime import datetime
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.interval import IntervalTrigger
 from app.chain.subscribe import SubscribeChain
 from app.chain.tmdb import TmdbChain
 from app.schemas.types import EventType, MediaSource, MediaType, MessageType, NotificationChannel
@@ -33,13 +31,15 @@ from .catalog import Inventory, positive, poster_path, season_poster, watch_sele
 from .sources import load_library_paths, read_local_library, read_media_servers, read_subscriptions
 
 
+DEFAULT_TIMEZONE = 'Asia/Shanghai'
+
 DEFAULTS = {
     'enabled': False,
     'watchlist': '',
     'preview': True,
     'default_mode': 'auto',
     'cron': '0 */6 * * *',
-    'timezone': '',
+    'timezone': DEFAULT_TIMEZONE,
     'max_add': 3,
     'wechat_userid': '',
     'wechat_source': '',
@@ -53,7 +53,7 @@ DEFAULTS = {
 
 CARDS_PER_PAGE = 6
 POSTER_RETRY_SECONDS = 6 * 3600
-POSTER_BATCH = 6
+POSTER_ERROR_RETRY_SECONDS = 60
 
 STATUS = {
     'pending': '待确认', 'ready': '待建订阅', 'approved': '已同意，待建订阅',
@@ -65,7 +65,7 @@ class SeasonWatch(_PluginBase):
     plugin_name = '剧集新季追订'
     plugin_desc = '按 TMDB 巡检整剧名单，开播时自动按季追订，或通过企业微信文字确认。'
     plugin_icon = ''
-    plugin_version = '0.2.2'
+    plugin_version = '0.2.3'
     plugin_author = 'SeasonWatch'
     author_url = ''
     plugin_config_prefix = 'seasonwatch_'
@@ -73,7 +73,8 @@ class SeasonWatch(_PluginBase):
     auth_level = 1
 
     _scan_lock = Lock()
-    _poster_lock = Lock()
+    _poster_slots = BoundedSemaphore(3)
+    _poster_locks = tuple(Lock() for _ in range(64))
     _enabled = False
     _error = ''
     _store = None
@@ -93,7 +94,10 @@ class SeasonWatch(_PluginBase):
         try:
             self._manual_watches = parse_watchlist(str(self._config['watchlist'] or ''))
             self._catalog_paths = load_library_paths(str(self._config['catalog_paths'] or ''))
-            self._timezone = ZoneInfo(str(self._config['timezone']).strip() or os.getenv('TZ') or 'UTC')
+            tz_name = str(self._config['timezone'] or '').strip()
+            if not tz_name or tz_name.casefold() == DEFAULT_TIMEZONE.casefold():
+                tz_name = DEFAULT_TIMEZONE
+            self._timezone = ZoneInfo(tz_name)
             self._trigger = CronTrigger.from_crontab(str(self._config['cron']).strip(), timezone=self._timezone)
             default_mode = self._config['default_mode']
             if default_mode not in ('auto', 'confirm'):
@@ -137,7 +141,33 @@ class SeasonWatch(_PluginBase):
         self._enabled = False
 
     def get_api(self):
-        return []  # No custom webhook or unauthenticated write endpoint.
+        try:
+            from app.adapters.web.security.access import verify_resource_token
+            from fastapi import Depends, HTTPException, Response
+            from fastapi.responses import RedirectResponse
+        except ImportError:
+            # Older hosts without resource-cookie auth must not expose an
+            # unauthenticated image route. Existing stored posters still work.
+            return []
+
+        def poster_resource(tmdb_id: int, proxy: bool = False, principal=Depends(verify_resource_token)):
+            if getattr(principal, 'super_user', None) is not True:
+                raise HTTPException(status_code=403, detail='管理员权限不足')
+            result = self._poster_for_request(tmdb_id)
+            if not result:
+                return Response(status_code=404, headers={'Cache-Control': 'private, no-store'})
+            # Both destinations are constructed from an allowlisted TMDB path,
+            # not from a caller-supplied URL.
+            target = self._poster_proxy_url(result) if proxy else self._poster_direct_url(result)
+            return RedirectResponse(target, status_code=307,
+                                    headers={'Cache-Control': 'private, no-store'})
+
+        return [{
+            'path': '/posters/{tmdb_id}', 'endpoint': poster_resource, 'methods': ['GET'],
+            # Skip the host's API-key default. The handler instead requires a
+            # verified MoviePilot resource cookie and a superuser.
+            'allow_anonymous': True, 'include_in_schema': False, 'summary': '追订卡片海报',
+        }]
 
     def get_service(self):
         if not self._enabled or not (self._watches or self._config['catalog_enabled'] is True):
@@ -145,10 +175,6 @@ class SeasonWatch(_PluginBase):
         return [{
             'id': 'SeasonWatchScan', 'name': '剧集新季追订 · 扫描 TMDB',
             'trigger': self._trigger, 'func': self.scan, 'kwargs': {},
-        }, {
-            'id': 'SeasonWatchPosters', 'name': '剧集新季追订 · 补齐海报',
-            'trigger': IntervalTrigger(minutes=5, timezone=self._timezone),
-            'func': self.refresh_posters, 'kwargs': {},
         }]
 
     def _current_watches(self):
@@ -205,6 +231,7 @@ class SeasonWatch(_PluginBase):
     def _lookup_poster(tmdb_id):
         # Use MoviePilot's TMDB identity lookup so its metadata configuration and
         # cache are reused. Only public TMDB image paths are accepted.
+        media = None
         try:
             from app.chain.media import MediaChain
             media = MediaChain().recognize_media(
@@ -214,41 +241,52 @@ class SeasonWatch(_PluginBase):
                 return image
         except Exception:
             pass
-        return season_poster(TmdbChain().tmdb_seasons(tmdbid=tmdb_id))
+        seasons = TmdbChain().tmdb_seasons(tmdbid=tmdb_id)
+        if not media and not seasons:
+            raise RuntimeError('No metadata returned')
+        return season_poster(seasons)
 
-    def refresh_posters(self):
-        # A small independent job fills even unconfirmed/excluded cards without
-        # making the settings dialog or the subscription schedule wait on I/O.
-        if not self._enabled or not self._poster_lock.acquire(blocking=False):
-            return
+    def _poster_for_request(self, tmdb_id):
+        store = self._store
+        if not store or not positive(tmdb_id, 12):
+            return ''
+        if tmdb_id not in self._manual_watches and not store.has_catalog_show(tmdb_id):
+            return ''
+
+        def cached():
+            row = store.poster_entry(tmdb_id)
+            path = poster_path(row['poster']) if row else ''
+            if path:
+                return True, path
+            return bool(row and time() - row['poster_checked'] < POSTER_RETRY_SECONDS), ''
+
+        hit, path = cached()
+        if hit:
+            return path
+        # Deduplicate concurrent requests for a card then limit metadata I/O
+        # across cards. Requests for cached posters never wait on these locks.
+        lock = self._poster_locks[tmdb_id % len(self._poster_locks)]
+        if not lock.acquire(timeout=20):
+            return ''
         try:
-            now = int(time())
-            display = self._store.catalog_display()
-            ids = dict.fromkeys([*(row['tmdb_id'] for row in self._store.catalog()), *self._manual_watches])
-            due = []
-            for tmdb_id in ids:
-                row = display.get(tmdb_id)
-                if row and poster_path(row['poster']):
-                    continue
-                checked = row['poster_checked'] if row else 0
-                if now - checked >= POSTER_RETRY_SECONDS:
-                    due.append((checked, tmdb_id))
-            # Prefer cards never attempted; a failed card cannot starve others.
-            due.sort(key=lambda item: item[0])
-            for _, tmdb_id in due[:POSTER_BATCH]:
-                if not self._enabled:
-                    return
+            hit, path = cached()
+            if hit:
+                return path
+            if not self._poster_slots.acquire(timeout=20):
+                return ''
+            try:
                 try:
-                    image = self._lookup_poster(tmdb_id)
+                    path = poster_path(self._lookup_poster(tmdb_id))
                 except Exception:
-                    # Retry temporarily broken lookups in 15 minutes.
-                    self._store.save_poster(tmdb_id, '', now - POSTER_RETRY_SECONDS + 900)
-                    continue
-                self._store.save_poster(tmdb_id, image, now)
-        except Exception:
-            logger.warning('剧集新季追订海报缓存刷新失败，使用已有海报或占位。')
+                    # A temporary failure shouldn't make a card blank for hours.
+                    store.save_poster(tmdb_id, '', int(time()) - POSTER_RETRY_SECONDS + POSTER_ERROR_RETRY_SECONDS)
+                    return ''
+                store.save_poster(tmdb_id, path, int(time()))
+                return poster_path(store.poster_entry(tmdb_id)['poster'])
+            finally:
+                self._poster_slots.release()
         finally:
-            self._poster_lock.release()
+            lock.release()
 
     @staticmethod
     def _subscribe(watch, season):
@@ -441,7 +479,27 @@ class SeasonWatch(_PluginBase):
                           'content': [grid]} for i, grid in enumerate(grids, 1)]},
         ]
 
-    def _poster(self, title, image):
+    @staticmethod
+    def _api_prefix():
+        try:
+            from app.sdk.config import settings
+            configured = str(settings.API_V1_STR).rstrip('/')
+            if re.fullmatch(r'(?:/[A-Za-z0-9_-]+)+', configured):
+                return configured
+        except (ImportError, AttributeError):
+            pass
+        return '/api/v1'
+
+    @classmethod
+    def _poster_proxy_url(cls, path):
+        direct = cls._poster_direct_url(path)
+        return f'{cls._api_prefix()}/system/img/1?{urlencode({"imgurl": direct, "cache": "true"})}'
+
+    @staticmethod
+    def _poster_direct_url(path):
+        return f'https://image.tmdb.org/t/p/w185{path}'
+
+    def _poster(self, title, image, tmdb_id):
         def placeholder(label):
             return {'component': 'div', 'props': {
                 'class': 'd-flex flex-column align-center justify-center bg-surface-variant rounded',
@@ -451,26 +509,23 @@ class SeasonWatch(_PluginBase):
                 {'component': 'span', 'text': label},
             ]}
 
-        path = poster_path(image)
-        if not path:
-            return placeholder('暂无海报')
-        direct = f'https://image.tmdb.org/t/p/w185{path}'
-        # If a browser cannot reach TMDB, fall back to MoviePilot's same-origin
-        # image proxy using its normal resource cookie, not an API key in the URL.
-        prefix = '/api/v1'
-        try:
-            from app.sdk.config import settings
-            configured = str(settings.API_V1_STR).rstrip('/')
-            if re.fullmatch(r'(?:/[A-Za-z0-9_-]+)+', configured):
-                prefix = configured
-        except (ImportError, AttributeError):
-            pass
-        proxy = f'{prefix}/system/img/1?{urlencode({"imgurl": direct, "cache": "true"})}'
         props = {
             'alt': f'{title} 海报',
             'width': 64, 'height': 96, 'aspectRatio': 2 / 3, 'cover': True,
-            'class': 'rounded', 'referrerpolicy': 'no-referrer',
+            'class': 'rounded', 'referrerpolicy': 'no-referrer', 'eager': False,
         }
+        path = poster_path(image)
+        if not path:
+            plugin_id = quote(type(self).__name__, safe='')
+            url = f'{self._api_prefix()}/plugin/{plugin_id}/posters/{tmdb_id}'
+            return {'component': 'VImg', 'props': {**props, 'src': url}, 'slots': {
+                'placeholder': placeholder('加载中'),
+                'error': {'component': 'VImg', 'props': {**props, 'src': f'{url}?proxy=true'}, 'slots': {
+                    'placeholder': placeholder('加载中'), 'error': placeholder('暂无海报'),
+                }},
+            }}
+        direct = self._poster_direct_url(path)
+        proxy = self._poster_proxy_url(path)
         return {'component': 'VImg', 'props': {**props, 'src': direct}, 'slots': {
             'placeholder': placeholder('加载中'),
             'error': {'component': 'VImg', 'props': {**props, 'src': proxy}, 'slots': {
@@ -488,7 +543,7 @@ class SeasonWatch(_PluginBase):
         bookmark['slots'] = {'label': {'component': 'span', 'props': {'class': 'text-caption'}, 'text': '监控新季'}}
         return {'component': 'VCol', 'props': {'cols': 12, 'sm': 6, 'lg': 4}, 'content': [
             {'component': 'VCard', 'props': {'variant': 'outlined', 'class': 'h-100 pa-2 d-flex ga-2'}, 'content': [
-                {'component': 'div', 'props': {'class': 'flex-shrink-0'}, 'content': [self._poster(title, image)]},
+                {'component': 'div', 'props': {'class': 'flex-shrink-0'}, 'content': [self._poster(title, image, tmdb_id)]},
                 {'component': 'div', 'props': {'style': 'min-width: 0; flex: 1;'}, 'content': [
                     {'component': 'h4', 'props': {'class': 'text-subtitle-2 font-weight-bold mb-1', 'style': 'overflow-wrap: anywhere;'}, 'text': title},
                     self._text(f'媒体库 · {library or "未读取到入库季集"}', **{'class': 'text-caption text-medium-emphasis'}),
@@ -518,10 +573,12 @@ class SeasonWatch(_PluginBase):
                 {'title': '自动追订', 'value': 'auto'}, {'title': '企业微信文字确认', 'value': 'confirm'},
             ]),
             field('VTextField', 'cron', '计划（5 段 Cron）', hint='默认 0 */6 * * *；临时测试可用 * * * * *'),
-            field('VTextField', 'timezone', '时区（IANA，留空沿用容器 TZ 或 UTC）', placeholder='Asia/Shanghai'),
+            field('VTextField', 'timezone', '时区（留空用 Asia/Shanghai）', placeholder=DEFAULT_TIMEZONE),
             field('VTextField', 'max_add', '每轮最多尝试创建订阅数（1–20）', type='number'),
-            field('VTextField', 'wechat_userid', '企业微信成员 UserID（自动模式可不填）'),
-            field('VTextField', 'wechat_source', 'MoviePilot 企微渠道实例名称（单实例可留空）'),
+            field('VTextField', 'wechat_userid', '企业微信成员 UserID（仅文字确认需要）',
+                  placeholder='例如 zhangsan', hint='企业微信管理后台 → 通讯录 → 你的成员资料 → 账号 / UserID，不是姓名'),
+            field('VTextField', 'wechat_source', 'MoviePilot 企微渠道实例名称（单实例留空）',
+                  placeholder='例如 家庭通知', hint='多实例时填 MoviePilot 通知设置给该企微渠道起的名称，不是 AgentId'),
         ]), defaults
 
     def get_page(self):

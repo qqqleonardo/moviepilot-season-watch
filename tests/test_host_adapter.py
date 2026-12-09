@@ -5,6 +5,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -42,13 +43,11 @@ class AdapterTest(unittest.TestCase):
         self.episode_lookup = MagicMock(return_value=[])
         self.create = MagicMock(return_value=(17, ''))
         self.cron = MagicMock()
-        self.interval = MagicMock()
         self.media_lookup = MagicMock(return_value=None)
         self.subscribe_chain = MagicMock(return_value=SimpleNamespace(add=self.create))
         self.tmdb_chain = MagicMock(return_value=SimpleNamespace(tmdb_seasons=self.season_lookup, tmdb_episodes=self.episode_lookup))
         sdk = {
             'apscheduler.triggers.cron': {'CronTrigger': self.cron},
-            'apscheduler.triggers.interval': {'IntervalTrigger': self.interval},
             'app.chain.media': {'MediaChain': lambda: SimpleNamespace(recognize_media=self.media_lookup)},
             'app.chain.subscribe': {'SubscribeChain': self.subscribe_chain},
             'app.chain.tmdb': {'TmdbChain': self.tmdb_chain},
@@ -92,6 +91,7 @@ class AdapterTest(unittest.TestCase):
         self.configure(preview=False)
         job = self.plugin.get_service()[0]
         self.assertEqual(job['id'], 'SeasonWatchScan')
+        self.assertEqual(len(self.plugin.get_service()), 1)
         job['func'](**job['kwargs'])
         self.season_lookup.assert_called_once_with(tmdbid=123)
         self.create.assert_called_once_with(title='剧名', year='', mtype='tv', season=4,
@@ -179,7 +179,10 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(parse_qs(query.query)['imgurl'], [poster['props']['src']])
         self.assertIn('加载失败', str(proxy['slots']['error']))
         self.assertEqual(poster['props']['width'], 64)
-        self.assertIn('暂无海报', str(second))
+        unseen, = components([second], 'VImg')
+        self.assertEqual(unseen['props']['src'], '/api/v1/plugin/SeasonWatch/posters/6')
+        self.assertFalse(unseen['props']['eager'])
+        self.assertIn('暂无海报', str(unseen['slots']['error']))
         bookmark, = components([card], 'VCheckbox')
         self.assertEqual((bookmark['props']['label'], bookmark['props']['model']), ('监控新季', 'follow_118357'))
         self.assertEqual(bookmark['slots']['label']['props']['class'], 'text-caption')
@@ -202,38 +205,89 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.plugin._store.catalog_display()[123]['poster'], '/art.jpg')
         self.create.assert_not_called()
 
-    def test_poster_job_retries_old_misses_and_ignores_monitoring_bookmark(self):
-        self.configure(watchlist='123 | 4', follow_123=False, catalog_enabled=True)
+    def test_default_timezone_and_explicit_override(self):
+        module = sys.modules[type(self.plugin).__module__]
+        for config in ({}, {'timezone': ''}, {'timezone': 'ASIA/SHANGHAI'}):
+            self.plugin.init_plugin(config)
+            self.assertEqual(self.plugin._timezone.key, 'Asia/Shanghai')
+        self.assertEqual(module.DEFAULTS['timezone'], 'Asia/Shanghai')
+        self.plugin.init_plugin({'timezone': 'America/New_York'})
+        self.assertEqual(self.plugin._timezone.key, 'America/New_York')
+
+    def test_on_demand_retries_old_miss_and_caches_only_requested_card(self):
+        self.configure(watchlist='123 | 4\n456 | 2', follow_123=False)
         module = sys.modules[type(self.plugin).__module__]
         self.plugin._store.save_poster(123, '', int(module.time()))
         with self.plugin._store.db() as db:
-            db.execute("DELETE FROM meta WHERE key='poster_retry_v022'")
-        self.configure(watchlist='123 | 4', follow_123=False, catalog_enabled=True)
+            db.execute("DELETE FROM meta WHERE key='poster_on_demand_v023'")
+        self.configure(watchlist='123 | 4\n456 | 2', follow_123=False)
         self.media_lookup.return_value = SimpleNamespace(poster_path='https://image.tmdb.org/t/p/original/poster.jpg')
-        job = self.plugin.get_service()[1]
-        self.assertEqual(job['id'], 'SeasonWatchPosters')
-        job['func']()
+        self.plugin.get_form()
+        self.media_lookup.assert_not_called()
+        self.assertEqual(self.plugin._poster_for_request(123), '/poster.jpg')
+        self.assertEqual(self.plugin._poster_for_request(123), '/poster.jpg')
+        self.assertEqual(self.plugin._poster_for_request(111), '')
         self.media_lookup.assert_called_once_with(mtype='tv', media_source='themoviedb', media_id='123', cache=True)
         self.season_lookup.assert_not_called()
         self.assertEqual(self.plugin._store.catalog_display()[123]['poster'], '/poster.jpg')
+        self.assertNotIn(456, self.plugin._store.catalog_display())
         self.create.assert_not_called()
 
-    def test_poster_job_limits_requests_and_prioritizes_unchecked_candidates(self):
+    def test_on_demand_concurrent_requests_reuse_one_lookup_and_fallback(self):
         self.configure(watchlist='', catalog_enabled=True)
         module = sys.modules[type(self.plugin).__module__]
         inventory = module.Inventory()
-        for tmdb_id in range(1, 10):
-            inventory.add_owned(tmdb_id, str(tmdb_id), {1: [1]})
+        inventory.add_owned(1, '剧名', {1: [1]})
         self.plugin._store.save_catalog(inventory.rows(), display_rows=inventory.display_rows())
-        self.plugin._store.save_poster(1, '', int(module.time()) - module.POSTER_RETRY_SECONDS - 1)
         self.media_lookup.return_value = SimpleNamespace(poster_path='https://private.example/hello.jpg')
         self.season_lookup.return_value[0].poster_path = '/regular.jpg'
-        self.plugin.refresh_posters()
-        self.assertEqual(self.media_lookup.call_count, module.POSTER_BATCH)
-        self.assertEqual(self.media_lookup.call_args_list[0].kwargs['media_id'], '2')
-        self.assertEqual(self.plugin._store.catalog_display()[2]['poster'], '/regular.jpg')
-        self.assertEqual(self.plugin._store.catalog_display()[1]['poster'], '')
-        self.assertEqual(self.create.call_count, 0)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(self.plugin._poster_for_request, [1, 1, 1, 1]))
+        self.assertEqual(results, ['/regular.jpg'] * 4)
+        self.media_lookup.assert_called_once()
+        self.season_lookup.assert_called_once_with(tmdbid=1)
+        self.create.assert_not_called()
+
+    @unittest.skipUnless(importlib.util.find_spec('fastapi') and importlib.util.find_spec('httpx'),
+                         'FastAPI HTTP smoke test requires fastapi and httpx')
+    def test_poster_http_route_requires_admin_resource_cookie(self):
+        from fastapi import Cookie, FastAPI, HTTPException
+        from fastapi.testclient import TestClient
+
+        def verify_resource_token(resource: str = Cookie(default='')):
+            if not resource:
+                raise HTTPException(status_code=401)
+            return SimpleNamespace(super_user=(resource == 'admin'))
+
+        access = ModuleType('app.adapters.web.security.access')
+        access.verify_resource_token = verify_resource_token
+        self.configure()
+        self.media_lookup.return_value = SimpleNamespace(poster_path='/direct.jpg')
+        with patch.dict(sys.modules, {access.__name__: access}):
+            route, = self.plugin.get_api()
+        app = FastAPI()
+        route.pop('allow_anonymous')  # Consumed by MoviePilot, not FastAPI.
+        route['path'] = '/api/v1/plugin/SeasonWatch' + route['path']
+        app.add_api_route(**route)
+        path = '/api/v1/plugin/SeasonWatch/posters/123'
+        with TestClient(app, follow_redirects=False) as client:
+            self.assertEqual(client.get(path).status_code, 401)
+            client.cookies.set('resource', 'viewer')
+            self.assertEqual(client.get(path).status_code, 403)
+            self.media_lookup.assert_not_called()
+            client.cookies.set('resource', 'admin')
+            self.assertEqual(client.get(path.replace('123', '555')).status_code, 404)
+            self.media_lookup.assert_not_called()
+            result = client.get(path)
+            self.assertEqual(result.status_code, 307)
+            self.assertEqual(result.headers['location'], 'https://image.tmdb.org/t/p/w185/direct.jpg')
+            result = client.get(path + '?proxy=true')
+            self.assertEqual(result.status_code, 307)
+            self.assertEqual(urlsplit(result.headers['location']).path, '/api/v1/system/img/1')
+            self.assertEqual(parse_qs(urlsplit(result.headers['location']).query)['imgurl'],
+                             ['https://image.tmdb.org/t/p/w185/direct.jpg'])
+            self.media_lookup.assert_called_once()
+            self.create.assert_not_called()
 
 
 if __name__ == '__main__':
