@@ -51,7 +51,7 @@ DEFAULTS = {
     'catalog_page': 1,
 }
 
-CARDS_PER_PAGE = 6
+CARDS_PER_PAGE = 12
 POSTER_RETRY_SECONDS = 6 * 3600
 POSTER_ERROR_RETRY_SECONDS = 60
 
@@ -65,7 +65,7 @@ class SeasonWatch(_PluginBase):
     plugin_name = '剧集新季追订'
     plugin_desc = '按 TMDB 巡检整剧名单，开播时自动按季追订，或通过企业微信文字确认。'
     plugin_icon = ''
-    plugin_version = '0.2.3'
+    plugin_version = '0.2.4'
     plugin_author = 'SeasonWatch'
     author_url = ''
     plugin_config_prefix = 'seasonwatch_'
@@ -462,21 +462,26 @@ class SeasonWatch(_PluginBase):
         grids = [{'component': 'VRow', 'props': {'dense': True, 'class': 'ma-0'}, 'content': page}
                  for page in pages]
         defaults['catalog_page'] = 1  # Keep presentation state independent of candidate approval.
+        count = self._text(f'共 {len(cards)} 部' + (f' · 每页 {CARDS_PER_PAGE} 部' if len(grids) > 1 else ''),
+                           **{'class': 'text-caption text-medium-emphasis text-center'})
         if len(grids) == 1:
-            return [self._text(f'共 {len(cards)} 部'), grids[0]]
+            return [grids[0], count]
         # The host renderer binds both components to the same form model, so
         # bookmarks on another page stay in that model until the dialog is saved.
         return [
-            self._text(f'共 {len(cards)} 部 · 每页 {CARDS_PER_PAGE} 部', **{'class': 'text-caption text-medium-emphasis'}),
-            {'component': 'VPagination', 'props': {
-                'model': 'catalog_page', 'length': len(grids), 'totalVisible': 3,
-                'density': 'compact', 'aria-label': '剧集监控名单分页',
-                'previousAriaLabel': '上一页', 'nextAriaLabel': '下一页',
-                'pageAriaLabel': '第 {0} 页', 'currentPageAriaLabel': '当前第 {0} 页',
-            }},
             {'component': 'VWindow', 'props': {'model': 'catalog_page', 'touch': False, 'mandatory': 'force'},
              'content': [{'component': 'VWindowItem', 'props': {'value': i, 'transition': False, 'reverseTransition': False},
                           'content': [grid]} for i, grid in enumerate(grids, 1)]},
+            {'component': 'div', 'props': {'class': 'd-flex flex-column align-center ga-1 mt-1'},
+             'content': [
+                 {'component': 'VPagination', 'props': {
+                     'model': 'catalog_page', 'length': len(grids), 'totalVisible': 3,
+                     'density': 'compact', 'aria-label': '剧集监控名单分页',
+                     'previousAriaLabel': '上一页', 'nextAriaLabel': '下一页',
+                     'pageAriaLabel': '第 {0} 页', 'currentPageAriaLabel': '当前第 {0} 页',
+                 }},
+                 count,
+             ]},
         ]
 
     @staticmethod

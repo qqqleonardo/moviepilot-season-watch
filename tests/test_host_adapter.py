@@ -156,8 +156,8 @@ class AdapterTest(unittest.TestCase):
         module = sys.modules[type(self.plugin).__module__]
         inventory = module.Inventory()
         inventory.add_owned(118357, '1883', {1: list(range(1, 11))}, poster='/public.jpg')
-        for number in range(1, 7):
-            inventory.add_owned(number, f'示例 {number}', {1: [1]})
+        for number in range(1, 13):
+            inventory.add_owned(number, f'示例 {number:02d}', {1: [1]})
         self.plugin._store.save_catalog(inventory.rows(), display_rows=inventory.display_rows())
         form, defaults = self.plugin.get_form()
         self.season_lookup.assert_not_called()  # Opening the settings makes no metadata requests.
@@ -166,7 +166,11 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(pagination['props']['model'], window['props']['model'])
         first, second = window['content']
         self.assertEqual(pagination['props']['length'], 2)
-        self.assertEqual([len(list(components([page], 'VCard'))) for page in (first, second)], [6, 1])
+        self.assertEqual([len(list(components([page], 'VCard'))) for page in (first, second)], [12, 1])
+        catalog = [node for col in form[0]['content'] for node in col['content']]
+        footer = next(node for node in catalog if pagination in node.get('content', []))
+        self.assertEqual(catalog.index(footer), catalog.index(window) + 1)
+        self.assertIn('每页 12 部', str(footer))
         card = next(components([first], 'VCard'))
         self.assertIn('媒体库 · S01 已入库 10 集', str(card))
         self.assertIn('起追 · 从 S02 检查', str(card))
@@ -180,20 +184,20 @@ class AdapterTest(unittest.TestCase):
         self.assertIn('加载失败', str(proxy['slots']['error']))
         self.assertEqual(poster['props']['width'], 64)
         unseen, = components([second], 'VImg')
-        self.assertEqual(unseen['props']['src'], '/api/v1/plugin/SeasonWatch/posters/6')
+        self.assertEqual(unseen['props']['src'], '/api/v1/plugin/SeasonWatch/posters/12')
         self.assertFalse(unseen['props']['eager'])
         self.assertIn('暂无海报', str(unseen['slots']['error']))
         bookmark, = components([card], 'VCheckbox')
         self.assertEqual((bookmark['props']['label'], bookmark['props']['model']), ('监控新季', 'follow_118357'))
         self.assertEqual(bookmark['slots']['label']['props']['class'], 'text-caption')
         self.assertTrue(defaults['follow_118357'])
-        self.assertTrue(defaults['follow_6'])
+        self.assertTrue(defaults['follow_12'])
         self.assertIn('不删除已有文件', str(form))
         self.assertNotIn(118357, self.plugin._current_watches())
 
-        self.configure(watchlist='', catalog_enabled=True, catalog_approved=7, follow_118357=False, catalog_page=2)
+        self.configure(watchlist='', catalog_enabled=True, catalog_approved=13, follow_118357=False, catalog_page=2)
         self.assertNotIn(118357, self.plugin._current_watches())
-        self.assertIn(6, self.plugin._current_watches())
+        self.assertIn(12, self.plugin._current_watches())
         self.assertEqual(self.plugin._store.catalog_display()[118357]['library'], 'S01 已入库 10 集')
         self.create.assert_not_called()
 
