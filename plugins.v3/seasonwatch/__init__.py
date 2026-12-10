@@ -65,7 +65,7 @@ class SeasonWatch(_PluginBase):
     plugin_name = '剧集新季追订'
     plugin_desc = '按 TMDB 巡检整剧名单，开播时自动按季追订，或通过企业微信文字确认。'
     plugin_icon = ''
-    plugin_version = '0.2.4'
+    plugin_version = '0.2.5'
     plugin_author = 'SeasonWatch'
     author_url = ''
     plugin_config_prefix = 'seasonwatch_'
@@ -184,7 +184,9 @@ class SeasonWatch(_PluginBase):
         if self._config['catalog_enabled'] is not True or not self._enabled:
             return
         # Do not enumerate a large library on every 1-minute preview scan.
-        signature = '\n'.join(str(path) for path in self._catalog_paths)
+        # Refresh old inventory once after changing NFO parsing and replacing
+        # the historical maximum with the latest positive library observation.
+        signature = '\n'.join(['library-v025', *(str(path) for path in self._catalog_paths)])
         config_changed = signature != self._store.meta('catalog_signature')
         last = self._store.meta('catalog_refreshed') or '0'
         last_attempt = self._store.meta('catalog_attempted') or '0'
@@ -306,6 +308,10 @@ class SeasonWatch(_PluginBase):
             self._scan_posters = {}
             preview = self._config['preview']
             self._refresh_catalog()
+            repaired = 0
+            if (preview and self._enabled and self._config['catalog_enabled'] is True
+                    and positive(self._store.meta('catalog_refreshed'), 12)):
+                repaired = self._store.repair_catalog_start_seasons()
             self._watches = self._current_watches()
             now = datetime.now(self._timezone)
             lines = self._engine.scan(
@@ -313,7 +319,9 @@ class SeasonWatch(_PluginBase):
                 default_mode=self._config['default_mode'],
                 recipient=f'{self._source}|{self._recipient}' if self._recipient else '',
             )
-            report = f'{now.isoformat(timespec="seconds")} · {"预览" if preview else "正式"}\n' + '\n'.join(lines or ['没有要检查的剧集。'])
+            notes = [f'按入库记录下调了 {repaired} 部剧的起追季。关闭预览前请核对待追订项。'] if repaired else []
+            report = f'{now.isoformat(timespec="seconds")} · {"预览" if preview else "正式"}\n' + '\n'.join(
+                notes + (lines or ['没有要检查的剧集。']))
             self._store.save_report(report)
             try:
                 self._store.save_posters((tmdb_id, image, int(time()))
@@ -406,6 +414,14 @@ class SeasonWatch(_PluginBase):
             {'component': 'VCol', 'props': {'cols': 12}, 'content': [item]} for item in items
         ]}]
 
+    def _switch_group(self, *switches):
+        return {'component': 'VRow', 'props': {'dense': True, 'class': 'ma-0'},
+                'content': [
+                    {'component': 'VCol', 'props': {'cols': 6 if len(switches) > 1 else 12},
+                     'content': [self._component('VSwitch', model, label, density='compact', hideDetails=True)]}
+                    for model, label in switches
+                ]}
+
     def _catalog_form(self, defaults):
         if self._store is None:
             return [self._text('保存配置后，媒体库候选会在首次巡检生成。')]
@@ -421,12 +437,7 @@ class SeasonWatch(_PluginBase):
         manual = getattr(self, '_manual_watches', {})
         if not rows and not manual:
             return fields + [self._text('还没有候选。启用定时巡检和媒体库候选，保存后等一轮，再重新打开配置。')]
-        fields += [
-            {'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'},
-            self._text('「起追」是检查起点，不代表该季已入库。取消书签并保存，只停止以后追新，不删除已有文件或订阅。',
-                       **{'class': 'text-caption text-medium-emphasis'}),
-            self._text('确认名单对所有页面生效。', **{'class': 'text-caption text-medium-emphasis'}),
-        ]
+        fields.append({'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'})
         cards = []
         display = self._store.catalog_display()
         represented = set()
@@ -455,6 +466,11 @@ class SeasonWatch(_PluginBase):
                 cards.append(self._show_card(defaults, tmdb_id, watch.title, watch.first_season,
                                              '', '手填名单', media['poster'] if media else ''))
         fields.extend(self._catalog_pages(defaults, cards))
+        fields.append(self._text(
+            '「起追」是检查起点，不代表该季已入库。取消书签并保存，只停止以后追新，不删除已有文件或订阅。\n'
+            '确认名单对所有页面生效。',
+            **{'class': 'text-caption text-medium-emphasis'},
+        ))
         return fields
 
     def _catalog_pages(self, defaults, cards):
@@ -564,11 +580,10 @@ class SeasonWatch(_PluginBase):
         defaults = dict(DEFAULTS)
         catalog = self._catalog_form(defaults)
         return self._layout([
-            field('VSwitch', 'enabled', '启用定时巡检'),
-            field('VSwitch', 'preview', '预览模式：不建订阅、不发确认消息'),
-            field('VSwitch', 'catalog_enabled', '从媒体库生成追剧候选'),
-            field('VSwitch', 'catalog_subscriptions', '也纳入仅在 MoviePilot 订阅／历史里的剧'),
-            field('VSwitch', 'catalog_auto_new', '确认首批后，未来新入库的剧也默认加入（可选）'),
+            self._switch_group(('enabled', '启用定时巡检'), ('preview', '预览模式：不建订阅、不发消息')),
+            self._switch_group(('catalog_enabled', '从媒体库生成追剧候选'),
+                               ('catalog_subscriptions', '纳入仅有订阅／历史的剧')),
+            self._switch_group(('catalog_auto_new', '确认首批后，新入库的剧自动加入（可选）')),
             field('VTextarea', 'catalog_paths', '本地电视剧库目录（可选，填容器内路径，每行一个）', rows=2,
                   hint='已连接 Emby/Jellyfin/Plex 可留空。本地扫描需要 tvshow.nfo 的 TMDB ID 和标准 SxxEyy 文件名。'),
             *catalog,

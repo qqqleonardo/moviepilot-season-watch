@@ -174,9 +174,9 @@ class Store:
                     ON CONFLICT(tmdb_id) DO UPDATE SET
                        title=excluded.title,
                        owned_count=CASE
-                           WHEN excluded.owned >= catalog.owned AND excluded.owned > 0
-                           THEN excluded.owned_count ELSE catalog.owned_count END,
-                       owned=MAX(catalog.owned, excluded.owned),
+                           WHEN excluded.owned > 0 THEN excluded.owned_count
+                           ELSE catalog.owned_count END,
+                       owned=COALESCE(NULLIF(excluded.owned, 0), catalog.owned),
                        active=excluded.active,
                        history=MAX(catalog.history, excluded.history)
                     ''', rows)
@@ -191,6 +191,15 @@ class Store:
     def catalog(self):
         with self.db() as db:
             return db.execute('SELECT * FROM catalog ORDER BY title COLLATE NOCASE, tmdb_id').fetchall()
+
+    def repair_catalog_start_seasons(self) -> int:
+        # One-time correction for older catalogs. Later preview scans must not
+        # move start seasons just because someone removed files after setup.
+        with self.db() as db:
+            if not db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('library_start_v025', '1')").rowcount:
+                return 0
+            result = db.execute('UPDATE catalog SET first=owned + 1 WHERE owned > 0 AND first > owned + 1')
+            return result.rowcount
 
     def catalog_display(self):
         with self.db() as db:

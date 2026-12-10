@@ -67,7 +67,9 @@ class Candidate:
 
     @property
     def first(self) -> int:
-        return max(self.owned, self.active, self.history) + 1
+        # Having subscribed is not having the season in the library. Use
+        # subscription history only for shows that have no observed files.
+        return (self.owned or max(self.active, self.history)) + 1
 
     @property
     def owned_count(self) -> int:

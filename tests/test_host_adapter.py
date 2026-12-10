@@ -151,6 +151,43 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.create.call_args.kwargs['media_id'], '123')
         self.assertEqual(self.create.call_args.kwargs['season'], 4)
 
+    def test_upgrading_nfo_parser_refreshes_catalog_once_without_waiting_a_day(self):
+        path = str(self.plugin.data_path)
+        self.configure(watchlist='', catalog_enabled=True, catalog_paths=path)
+        module = sys.modules[type(self.plugin).__module__]
+        self.plugin._store.save_meta('catalog_signature', path)  # 0.2.4 format
+        self.plugin._store.save_meta('catalog_refreshed', str(int(module.time())))
+        self.plugin._store.save_meta('catalog_attempted', str(int(module.time())))
+        with patch.object(module, 'read_media_servers'), patch.object(module, 'read_subscriptions'), \
+                patch.object(module, 'read_local_library', side_effect=lambda inv, *_a, **_k:
+                             inv.add_owned(123, '剧名', {1: [1]})) as local:
+            self.plugin.scan()
+            self.plugin.scan()
+        local.assert_called_once()
+        self.assertEqual(self.plugin._store.catalog_display()[123]['library'], 'S01 已入库 1 集')
+        self.create.assert_not_called()
+
+    def test_old_dexter_catalog_repairs_skipped_season_only_in_preview(self):
+        settings = {'watchlist': '', 'catalog_enabled': True, 'catalog_approved': 1}
+        self.configure(preview=False, **settings)
+        module = sys.modules[type(self.plugin).__module__]
+        self.plugin._store.save_catalog([(259909, '嗜血法医：杀魔复生', 3, 1, 10, 0, 2)])
+        self.season_lookup.return_value = [
+            SimpleNamespace(season_number=2, episode_count=8, air_date='2026-01-01')
+        ]
+        with patch.object(module, 'read_media_servers', side_effect=lambda inv, **_:
+                          inv.add_owned(259909, '嗜血法医：杀魔复生', {1: list(range(1, 11))})), \
+                patch.object(module, 'read_subscriptions'):
+            self.plugin.scan()
+            self.assertIn('暂无 S03 或后续季', self.plugin._store.report())
+            self.configure(preview=True, **settings)
+            self.plugin.scan()
+        report = self.plugin._store.report()
+        self.assertIn('下调了 1 部剧的起追季', report)
+        self.assertIn('嗜血法医：杀魔复生 S02：可以追订，预览未建单', report)
+        self.assertEqual(self.plugin._current_watches()[259909].first_season, 2)
+        self.create.assert_not_called()
+
     def test_paginated_1883_card_separates_files_check_range_and_bookmark(self):
         self.configure(watchlist='', catalog_enabled=True)
         module = sys.modules[type(self.plugin).__module__]
@@ -170,6 +207,9 @@ class AdapterTest(unittest.TestCase):
         catalog = [node for col in form[0]['content'] for node in col['content']]
         footer = next(node for node in catalog if pagination in node.get('content', []))
         self.assertEqual(catalog.index(footer), catalog.index(window) + 1)
+        notes = next(node for node in catalog if '确认名单对所有页面生效' in node.get('text', ''))
+        self.assertEqual(catalog.index(notes), catalog.index(footer) + 1)
+        self.assertIn('取消书签并保存', notes['text'])
         self.assertIn('每页 12 部', str(footer))
         card = next(components([first], 'VCard'))
         self.assertIn('媒体库 · S01 已入库 10 集', str(card))
@@ -200,6 +240,17 @@ class AdapterTest(unittest.TestCase):
         self.assertIn(12, self.plugin._current_watches())
         self.assertEqual(self.plugin._store.catalog_display()[118357]['library'], 'S01 已入库 10 集')
         self.create.assert_not_called()
+
+    def test_settings_switches_share_rows_in_pairs(self):
+        self.configure()
+        form, defaults = self.plugin.get_form()
+        rows = [col['content'][0] for col in form[0]['content'][:3]]
+        self.assertTrue(all(row['component'] == 'VRow' for row in rows))
+        self.assertEqual([[switch['props']['model'] for switch in components([row], 'VSwitch')] for row in rows],
+                         [['enabled', 'preview'], ['catalog_enabled', 'catalog_subscriptions'], ['catalog_auto_new']])
+        self.assertEqual([[col['props']['cols'] for col in row['content']] for row in rows],
+                         [[6, 6], [6, 6], [12]])
+        self.assertTrue(defaults['preview'])
 
     def test_scan_reuses_tmdb_season_lookup_for_optional_poster(self):
         self.configure()

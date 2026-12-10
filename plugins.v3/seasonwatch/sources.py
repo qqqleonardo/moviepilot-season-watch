@@ -11,6 +11,17 @@ from .core import _field
 
 VIDEO = {'.mkv', '.mp4', '.avi', '.mov', '.m4v', '.ts', '.m2ts', '.webm', '.wmv', '.strm'}
 EPISODE = re.compile(r'(?i)(?<![a-z0-9])S(\d{1,4})[ ._-]*E(\d{1,4})(?!\d)')
+MAX_NFO_BYTES = 1_048_576
+
+
+class _NfoRejected(ValueError):
+    """NFO rejected with a short, user-facing reason."""
+
+
+class _NfoTreeBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        # Reject DTDs without rejecting ordinary comments, CDATA or UTF-16.
+        raise _NfoRejected('不支持 DTD')
 
 
 def load_library_paths(value: str) -> list[Path]:
@@ -126,7 +137,11 @@ def read_local_library(inventory: Inventory, paths: list[Path], *, active) -> No
             dirs.clear()
             try:
                 _read_local_show(inventory, Path(parent), active=active)
-            except (OSError, ValueError, ElementTree.ParseError) as error:
+            except _NfoRejected as error:
+                inventory.issues.add(f'{Path(parent).name}：无法读取 tvshow.nfo（{error}）')
+            except (ValueError, LookupError, ElementTree.ParseError):
+                inventory.issues.add(f'{Path(parent).name}：无法读取 tvshow.nfo（XML 格式或编码不受支持）')
+            except OSError as error:
                 inventory.issues.add(f'{Path(parent).name}：无法读取 tvshow.nfo（{type(error).__name__}）')
         if errors:
             inventory.issues.add(f'{path}：部分子目录无法读取（{len(errors)} 个）')
@@ -139,14 +154,15 @@ def _read_local_show(inventory: Inventory, path: Path, *, active) -> None:
     if nfo.is_symlink():
         return
     with nfo.open('rb') as source:
-        raw = source.read(1_048_577)
-    if len(raw) > 1_048_576 or b'<!' in raw or b'\0' in raw:
-        raise ValueError('unsupported NFO structure')
-    root = ElementTree.fromstring(raw)
+        raw = source.read(MAX_NFO_BYTES + 1)
+    if len(raw) > MAX_NFO_BYTES:
+        raise _NfoRejected('文件超过 1 MiB')
+    root = ElementTree.fromstring(raw, parser=ElementTree.XMLParser(target=_NfoTreeBuilder()))
     if root.tag.lower() != 'tvshow':
         return
-    ids = {positive(node.text, 12) for node in root.findall('./uniqueid') if node.get('type', '').lower() == 'tmdb'}
-    ids.update(positive(node.text, 12) for node in root.findall('./tmdbid'))
+    ids = {positive((node.text or '').strip(), 12) for node in root.findall('./uniqueid')
+           if node.get('type', '').strip().lower() == 'tmdb'}
+    ids.update(positive((node.text or '').strip(), 12) for node in root.findall('./tmdbid'))
     ids.discard(0)
     title = (root.findtext('./title') or path.name)[:200]
     grouped: dict[int, set[int]] = {}
