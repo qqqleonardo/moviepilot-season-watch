@@ -30,23 +30,29 @@ def load_library_paths(value: str) -> list[Path]:
         name = raw.strip()
         if not name or name.startswith('#'):
             continue
-        path = Path(name)
-        if not path.is_absolute() or path == Path('/'):
+        path = Path(os.path.normpath(name))
+        if not path.is_absolute() or not path.name:
             raise ValueError('本地媒体库请填写容器里的绝对目录，不能是根目录 /')
         paths.append(path)
     return list(dict.fromkeys(paths))
 
 
-def read_subscriptions(inventory: Inventory) -> None:
+def read_subscriptions(inventory: Inventory, *, only_ids: set[int] | None = None) -> None:
     # Query through host contracts, never use the host's ORM tables directly.
+    if only_ids is not None and not only_ids:
+        return
     from app.chain.subscribe import SubscribeChain
     from app.schemas.types import MediaType
+
+    def add(row, *, history):
+        if only_ids is None or tmdb_identity(row) in only_ids:
+            inventory.add_subscription(row, history=history)
 
     try:
         chain = SubscribeChain()
         repo = getattr(chain, 'subscription_repository', None) or chain.subscribeoper
         for row in repo.list() or []:
-            inventory.add_subscription(row, history=False)
+            add(row, history=False)
     except Exception as error:
         inventory.issues.add(f'现有订阅读取失败：{type(error).__name__}')
     try:
@@ -59,7 +65,7 @@ def read_subscriptions(inventory: Inventory) -> None:
         while True:
             rows, total = history.query(filters, QueryPageRequest(page=page, count=200))
             for row in rows:
-                inventory.add_subscription(row, history=True)
+                add(row, history=True)
             if not rows or page * 200 >= total:
                 break
             page += 1
@@ -122,8 +128,16 @@ def read_local_library(inventory: Inventory, paths: list[Path], *, active) -> No
     for path in paths:
         if not active():
             return
-        if not path.is_dir():
+        try:
+            readable = path.is_dir()
+            is_root = readable and path.resolve() == Path('/')
+        except (OSError, RuntimeError):
+            readable, is_root = False, False
+        if not readable:
             inventory.issues.add(f'{path}：容器内目录不存在或不可读')
+            continue
+        if is_root:
+            inventory.issues.add(f'{path}：解析后指向根目录，已跳过')
             continue
         errors = []
         found_nfo = False

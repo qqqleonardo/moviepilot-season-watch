@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from time import time
 from urllib.parse import quote, urlencode
@@ -56,7 +58,7 @@ POSTER_RETRY_SECONDS = 6 * 3600
 POSTER_ERROR_RETRY_SECONDS = 60
 
 STATUS = {
-    'pending': '待确认', 'ready': '待建订阅', 'approved': '已同意，待建订阅',
+    'pending': '待确认', 'ready': '等待创建订阅', 'approved': '已同意，等待创建订阅',
     'writing': '提交结果待核对', 'skipped': '已跳过', 'subscribed': '已处理',
 }
 
@@ -65,7 +67,7 @@ class SeasonWatch(_PluginBase):
     plugin_name = '剧集新季追订'
     plugin_desc = '按 TMDB 巡检整剧名单，开播时自动按季追订，或通过企业微信文字确认。'
     plugin_icon = ''
-    plugin_version = '0.2.5'
+    plugin_version = '0.2.6'
     plugin_author = 'SeasonWatch'
     author_url = ''
     plugin_config_prefix = 'seasonwatch_'
@@ -94,6 +96,8 @@ class SeasonWatch(_PluginBase):
         try:
             self._manual_watches = parse_watchlist(str(self._config['watchlist'] or ''))
             self._catalog_paths = load_library_paths(str(self._config['catalog_paths'] or ''))
+            path_set = '\n'.join(sorted(str(path) for path in self._catalog_paths))
+            self._catalog_scope = 'local:' + sha256(path_set.encode()).hexdigest() if path_set else None
             tz_name = str(self._config['timezone'] or '').strip()
             if not tz_name or tz_name.casefold() == DEFAULT_TIMEZONE.casefold():
                 tz_name = DEFAULT_TIMEZONE
@@ -120,6 +124,7 @@ class SeasonWatch(_PluginBase):
                 if catalog_confirm or any(w.mode == 'confirm' or (w.mode == 'default' and default_mode == 'confirm') for w in self._watches.values()):
                     raise ValueError('使用确认模式时，请先填写企业微信成员 UserID，或继续使用预览模式')
             self._enabled = bool(self._config['enabled'])
+            active_config = self._config
             self._engine = Engine(
                 self._store,
                 self._lookup_seasons,
@@ -127,7 +132,7 @@ class SeasonWatch(_PluginBase):
                 self._subscribe,
                 self._notify,
                 max_add=max_add,
-                is_active=lambda: self._enabled,
+                is_active=lambda: self._enabled and self._config is active_config,
             )
         except Exception as error:
             self._enabled = False
@@ -177,45 +182,65 @@ class SeasonWatch(_PluginBase):
             'trigger': self._trigger, 'func': self.scan, 'kwargs': {},
         }]
 
+    def _catalog_rows(self):
+        return self._store.catalog(scope=self._catalog_scope)
+
+    def _scoped_manual_watches(self, rows):
+        if self._catalog_scope is None:
+            return self._manual_watches
+        ids = {row['tmdb_id'] for row in rows}
+        return {tmdb_id: watch for tmdb_id, watch in self._manual_watches.items() if tmdb_id in ids}
+
     def _current_watches(self):
-        return watch_selection(self._manual_watches, self._store.catalog(), self._config)
+        rows = self._catalog_rows()
+        return watch_selection(self._scoped_manual_watches(rows), rows, self._config)
 
     def _refresh_catalog(self):
         if self._config['catalog_enabled'] is not True or not self._enabled:
             return
         # Do not enumerate a large library on every 1-minute preview scan.
-        # Refresh old inventory once after changing NFO parsing and replacing
-        # the historical maximum with the latest positive library observation.
-        signature = '\n'.join(['library-v025', *(str(path) for path in self._catalog_paths)])
+        active_config, scope, paths = self._config, self._catalog_scope, self._catalog_paths
+        signature = f'library-v026:{scope or "automatic"}'
         config_changed = signature != self._store.meta('catalog_signature')
         last = self._store.meta('catalog_refreshed') or '0'
         last_attempt = self._store.meta('catalog_attempted') or '0'
         now = int(time())
         if not config_changed and (now - int(last) < 86400 or now - int(last_attempt) < 900):
             return
+        if config_changed:
+            # If a scan is interrupted, the old scope's success timestamp must
+            # not cause requests for the new scope to wait an entire day.
+            self._store.save_meta('catalog_refreshed', '0')
         self._store.save_meta('catalog_attempted', str(now))
         self._store.save_meta('catalog_signature', signature)
         inventory = Inventory()
-        active = lambda: self._enabled
-        try:
-            read_media_servers(inventory, active=active)
-        except Exception as error:
-            inventory.issues.add(f'媒体服务器接口不可用（{type(error).__name__}）')
-        if self._catalog_paths:
-            read_local_library(inventory, self._catalog_paths, active=active)
+        active = lambda: self._enabled and self._config is active_config
+        if scope is not None:
+            read_local_library(inventory, paths, active=active)
+        else:
+            try:
+                read_media_servers(inventory, active=active)
+            except Exception as error:
+                inventory.issues.add(f'媒体服务器接口不可用（{type(error).__name__}）')
         if not active():
             return
-        read_subscriptions(inventory)
+        if scope is not None:
+            # Existing subscriptions can annotate matching shows but must not
+            # introduce candidates outside the confirmed local directories.
+            read_subscriptions(inventory, only_ids=set(inventory.shows))
+        else:
+            read_subscriptions(inventory)
         if not active():
             return
         rows = inventory.rows()
-        self._store.save_catalog(rows, display_rows=inventory.display_rows())
+        self._store.save_catalog(rows, display_rows=inventory.display_rows(), scope=scope or '')
         self._store.save_meta('catalog_refreshed', str(now) if any(row[3] for row in rows) else '0')
         self._store.save_meta(
             'catalog_report',
-            f'本次找到 {sum(bool(row[3]) for row in rows)} 部库内剧集，'
-            f'{sum(not row[3] for row in rows)} 部仅在订阅或历史；'
-            f'{len(inventory.issues)} 条提示。'
+            ('扫描范围：仅指定本地目录\n' if scope is not None else '')
+            + f'本次找到 {sum(bool(row[3]) for row in rows)} 部库内剧集，'
+            + (f'{sum(not row[3] for row in rows)} 部仅在订阅或历史；' if scope is None else '')
+            + f'{len(inventory.issues)} 条提示。'
             + ('\n' + '\n'.join(sorted(inventory.issues)[:24]) if inventory.issues else ''),
         )
 
@@ -252,7 +277,9 @@ class SeasonWatch(_PluginBase):
         store = self._store
         if not store or not positive(tmdb_id, 12):
             return ''
-        if tmdb_id not in self._manual_watches and not store.has_catalog_show(tmdb_id):
+        scope = self._catalog_scope
+        if not store.has_catalog_show(tmdb_id, scope=scope) and (
+                scope is not None or tmdb_id not in self._manual_watches):
             return ''
 
         def cached():
@@ -305,13 +332,16 @@ class SeasonWatch(_PluginBase):
         if not self._scan_lock.acquire(blocking=False):
             return '已有巡检或确认正在执行，请稍后再试。'
         try:
+            active_config = self._config
             self._scan_posters = {}
-            preview = self._config['preview']
+            preview = active_config['preview']
             self._refresh_catalog()
+            if not self._enabled or self._config is not active_config:
+                return '配置已变更，本轮巡检已停止。'
             repaired = 0
-            if (preview and self._enabled and self._config['catalog_enabled'] is True
+            if (preview and active_config['catalog_enabled'] is True
                     and positive(self._store.meta('catalog_refreshed'), 12)):
-                repaired = self._store.repair_catalog_start_seasons()
+                repaired = self._store.repair_catalog_start_seasons(scope=self._catalog_scope)
             self._watches = self._current_watches()
             now = datetime.now(self._timezone)
             lines = self._engine.scan(
@@ -319,10 +349,12 @@ class SeasonWatch(_PluginBase):
                 default_mode=self._config['default_mode'],
                 recipient=f'{self._source}|{self._recipient}' if self._recipient else '',
             )
+            if not self._enabled or self._config is not active_config:
+                return '配置已变更，本轮巡检已停止。'
             notes = [f'按入库记录下调了 {repaired} 部剧的起追季。关闭预览前请核对待追订项。'] if repaired else []
             report = f'{now.isoformat(timespec="seconds")} · {"预览" if preview else "正式"}\n' + '\n'.join(
                 notes + (lines or ['没有要检查的剧集。']))
-            self._store.save_report(report)
+            self._store.save_report(report, scope=self._catalog_scope)
             try:
                 self._store.save_posters((tmdb_id, image, int(time()))
                                         for tmdb_id, image in self._scan_posters.items())
@@ -372,7 +404,7 @@ class SeasonWatch(_PluginBase):
         if command == 'scan':
             result = self.scan()
         elif command == 'list':
-            pending = [row for row in self._store.records() if row['state'] == 'pending' and
+            pending = [row for row in self._store.records(scope=self._catalog_scope) if row['state'] == 'pending' and
                        row['tmdb_id'] in self._watches and row['season'] >= self._watches[row['tmdb_id']].first_season]
             lines = [f"{self._watches[r['tmdb_id']].title} S{r['season']:02d} · {r['tmdb_id']}:{r['season']}" for r in pending[:12]]
             result = '\n'.join(lines) if lines else '暂无待确认新季。'
@@ -422,22 +454,35 @@ class SeasonWatch(_PluginBase):
                     for model, label in switches
                 ]}
 
+    def _info(self, title, text):
+        return {'component': 'details', 'props': {'class': 'text-caption text-medium-emphasis'}, 'content': [
+            {'component': 'summary', 'props': {'style': 'cursor: pointer;'}, 'text': f'ⓘ {title}'},
+            self._text(text, **{'class': 'mt-1'}),
+        ]}
+
     def _catalog_form(self, defaults):
         if self._store is None:
             return [self._text('保存配置后，媒体库候选会在首次巡检生成。')]
-        rows = self._store.catalog()
+        rows = self._catalog_rows()
         saved = positive(getattr(self, '_config', {}).get('catalog_approved'), 12)
         latest = max((row['seq'] for row in rows), default=0)
-        options = [{'title': '只预览媒体库 · 不追订候选', 'value': 0}]
-        if saved and saved != latest:
-            options.append({'title': f'保留上次确认名单（批次 {saved}）', 'value': saved})
-        if latest:
-            options.append({'title': f'确认当前整份候选名单（批次 {latest}）', 'value': latest})
-        fields = [self._component('VSelect', 'catalog_approved', '媒体库名单生效范围', items=options)]
-        manual = getattr(self, '_manual_watches', {})
+        manual = self._scoped_manual_watches(rows)
         if not rows and not manual:
-            return fields + [self._text('还没有候选。启用定时巡检和媒体库候选，保存后等一轮，再重新打开配置。')]
-        fields.append({'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'})
+            return [self._text('还没有候选。启用定时巡检和媒体库候选，保存后等一轮，再重新打开配置。')]
+        fields = [{'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'}]
+        config = self._config
+        auto_new = bool(saved and config.get('catalog_auto_new') is True)
+        if config.get('catalog_enabled') is True:
+            if latest > saved and not auto_new:
+                # Reuse the stored snapshot boundary. Unchecking before saving
+                # keeps the previous confirmation, even if new rows exist.
+                fields.append(self._component(
+                    'VCheckbox', 'catalog_approved', '确认并纳入当前候选（勾选后保存）',
+                    trueValue=latest, falseValue=saved, density='compact', hideDetails=True, color='primary',
+                ))
+            elif rows:
+                fields.append(self._text(f'当前监控 {len(self._current_watches())} 部剧',
+                                         **{'class': 'text-caption text-medium-emphasis'}))
         cards = []
         display = self._store.catalog_display()
         represented = set()
@@ -466,10 +511,9 @@ class SeasonWatch(_PluginBase):
                 cards.append(self._show_card(defaults, tmdb_id, watch.title, watch.first_season,
                                              '', '手填名单', media['poster'] if media else ''))
         fields.extend(self._catalog_pages(defaults, cards))
-        fields.append(self._text(
+        fields.append(self._info('名单说明',
             '「起追」是检查起点，不代表该季已入库。取消书签并保存，只停止以后追新，不删除已有文件或订阅。\n'
-            '确认名单对所有页面生效。',
-            **{'class': 'text-caption text-medium-emphasis'},
+            '确认名单对所有页面生效。未确认的新候选不参加巡检，除非已开启新入库的剧自动加入。',
         ))
         return fields
 
@@ -477,7 +521,12 @@ class SeasonWatch(_PluginBase):
         pages = [cards[i:i + CARDS_PER_PAGE] for i in range(0, len(cards), CARDS_PER_PAGE)]
         grids = [{'component': 'VRow', 'props': {'dense': True, 'class': 'ma-0'}, 'content': page}
                  for page in pages]
-        defaults['catalog_page'] = 1  # Keep presentation state independent of candidate approval.
+        page_model = 'catalog_page'
+        if self._catalog_scope is not None:
+            # A saved page number from the old, wider list can be out of
+            # range after narrowing the directory scope.
+            page_model = f'catalog_page_{self._catalog_scope[6:18]}_{len(grids)}'
+        defaults[page_model] = 1
         count = self._text(f'共 {len(cards)} 部' + (f' · 每页 {CARDS_PER_PAGE} 部' if len(grids) > 1 else ''),
                            **{'class': 'text-caption text-medium-emphasis text-center'})
         if len(grids) == 1:
@@ -485,13 +534,13 @@ class SeasonWatch(_PluginBase):
         # The host renderer binds both components to the same form model, so
         # bookmarks on another page stay in that model until the dialog is saved.
         return [
-            {'component': 'VWindow', 'props': {'model': 'catalog_page', 'touch': False, 'mandatory': 'force'},
+            {'component': 'VWindow', 'props': {'model': page_model, 'touch': False, 'mandatory': 'force'},
              'content': [{'component': 'VWindowItem', 'props': {'value': i, 'transition': False, 'reverseTransition': False},
                           'content': [grid]} for i, grid in enumerate(grids, 1)]},
             {'component': 'div', 'props': {'class': 'd-flex flex-column align-center ga-1 mt-1'},
              'content': [
                  {'component': 'VPagination', 'props': {
-                     'model': 'catalog_page', 'length': len(grids), 'totalVisible': 3,
+                     'model': page_model, 'length': len(grids), 'totalVisible': 3,
                      'density': 'compact', 'aria-label': '剧集监控名单分页',
                      'previousAriaLabel': '上一页', 'nextAriaLabel': '下一页',
                      'pageAriaLabel': '第 {0} 页', 'currentPageAriaLabel': '当前第 {0} 页',
@@ -556,7 +605,7 @@ class SeasonWatch(_PluginBase):
 
     def _show_card(self, defaults, tmdb_id, title, first, library, detail, image):
         key = f'follow_{tmdb_id}'
-        defaults[key] = True
+        defaults.setdefault(key, True)
         bookmark = self._component('VCheckbox', key, '监控新季', color='primary',
                                    trueIcon='mdi-bookmark', falseIcon='mdi-bookmark-outline',
                                    density='compact', hideDetails=True,
@@ -575,20 +624,32 @@ class SeasonWatch(_PluginBase):
             ]},
         ]}
 
+    @staticmethod
+    def get_render_mode():
+        # Keep the native form usable in development or if only Python files
+        # were copied to a local repository.
+        bundled = Path(__file__).parent / 'dist' / 'assets' / 'remoteEntry.js'
+        return ('vue', 'dist/assets') if bundled.is_file() else ('vuetify', None)
+
     def get_form(self):
         field = self._component
         defaults = dict(DEFAULTS)
+        defaults.update({key: value for key, value in getattr(self, '_config', {}).items()
+                         if re.fullmatch(r'follow_[1-9][0-9]{0,11}', key) and type(value) is bool})
         catalog = self._catalog_form(defaults)
-        return self._layout([
-            self._switch_group(('enabled', '启用定时巡检'), ('preview', '预览模式：不建订阅、不发消息')),
+        setup = [
+            self._switch_group(('enabled', '启用定时巡检'), ('preview', '预览模式')),
             self._switch_group(('catalog_enabled', '从媒体库生成追剧候选'),
-                               ('catalog_subscriptions', '纳入仅有订阅／历史的剧')),
+                               ('catalog_subscriptions', '纳入仅有订阅／历史的剧（目录留空时）')),
             self._switch_group(('catalog_auto_new', '确认首批后，新入库的剧自动加入（可选）')),
-            field('VTextarea', 'catalog_paths', '本地电视剧库目录（可选，填容器内路径，每行一个）', rows=2,
-                  hint='已连接 Emby/Jellyfin/Plex 可留空。本地扫描需要 tvshow.nfo 的 TMDB ID 和标准 SxxEyy 文件名。'),
-            *catalog,
-            self._text('可选：每行 TMDB电视剧ID | 起追季 | auto或confirm（可留空） | 剧名（可留空）。手填起追季优先。'),
-            field('VTextarea', 'watchlist', '手填追剧名单（兼容原配置，可留空）', rows=3, placeholder='123456 | 4 | auto | 剧名'),
+            self._info('使用说明',
+                       '预览模式仍会检查已监控的剧，但不会建订阅或发确认消息。\n'
+                       '本地电视剧目录填容器内路径，每行一个。填写后只监控这些目录内的剧；留空则读取已连接的媒体服务器。'),
+            field('VTextarea', 'catalog_paths', '限定本地电视剧目录（容器内路径，每行一个）', rows=4),
+        ]
+        form = self._layout([*setup, *catalog,
+            field('VTextarea', 'watchlist', '手填追剧名单（可选）', rows=3, placeholder='123456 | 4 | auto | 剧名',
+                  hint='每行：TMDB 剧集 ID | 起追季 | auto 或 confirm（可省略） | 剧名（可省略）。手填起追季优先。'),
             field('VSelect', 'default_mode', '未指定时的追订方式', items=[
                 {'title': '自动追订', 'value': 'auto'}, {'title': '企业微信文字确认', 'value': 'confirm'},
             ]),
@@ -599,28 +660,46 @@ class SeasonWatch(_PluginBase):
                   placeholder='例如 zhangsan', hint='企业微信管理后台 → 通讯录 → 你的成员资料 → 账号 / UserID，不是姓名'),
             field('VTextField', 'wechat_source', 'MoviePilot 企微渠道实例名称（单实例留空）',
                   placeholder='例如 家庭通知', hint='多实例时填 MoviePilot 通知设置给该企微渠道起的名称，不是 AgentId'),
-        ]), defaults
+        ])
+        # The native renderer ignores this metadata. The Vue dialogs use it
+        # to split the same form definition without duplicating its rules.
+        for col in form[0]['content'][len(setup):len(setup) + len(catalog)]:
+            col['section'] = 'monitoring'
+        return form, defaults
 
     def get_page(self):
         items = [self._text(f'状态：{"已启用" if self._enabled else "已停用"} · {len(getattr(self, "_watches", {}))} 部剧')]
         if self._error:
             items.append(self._text(f'配置错误：{self._error}'))
         if self._store is not None:
+            rows = self._catalog_rows()
             if getattr(self, '_config', {}).get('catalog_enabled') is True:
-                rows = self._store.catalog()
-                report = self._store.meta('catalog_report') or '还没有扫描媒体库。'
+                scope = self._catalog_scope
+                if scope is not None and self._store.meta('catalog_scope') != scope:
+                    report = '指定目录尚未扫描，暂不监控任何剧。'
+                else:
+                    report = self._store.meta('catalog_report') or '还没有扫描媒体库。'
                 display = self._store.catalog_display()
                 ready = sum(bool(poster_path(display[row['tmdb_id']]['poster']))
                             for row in rows if row['tmdb_id'] in display)
                 items.append(self._text(f'媒体库候选 · {len(rows)} 部\n{report}\n海报地址已找到：{ready}/{len(rows)}'))
-            items.append(self._text(f'最近巡检\n{self._store.report()}'))
+            items.append(self._text(f'最近巡检\n{self._store.report(scope=self._catalog_scope)}'))
             lines = []
-            for row in self._store.records(60):
+            titles = {row['tmdb_id']: row['title'] for row in rows}
+            titles.update({tmdb_id: watch.title for tmdb_id, watch in self._manual_watches.items()})
+            for row in self._store.records(60, scope=self._catalog_scope):
                 key = f"{row['tmdb_id']}:{row['season']}"
                 status = STATUS.get(row['state'], row['state'])
                 watch = self._watches.get(row['tmdb_id'])
-                title = watch.title if watch else f"TMDB {row['tmdb_id']}（已不在名单）"
+                title = watch.title if watch else titles.get(row['tmdb_id'], f"TMDB {row['tmdb_id']}")
+                if not watch or row['season'] < watch.first_season:
+                    title += '（当前不在监控范围）'
                 note = f" · {row['note']}" if row['note'] else ''
                 lines.append(f"{title} S{row['season']:02d} · {key} · {status}{note}")
             items.append(self._text('持久记录（最多 60 条）\n' + ('\n'.join(lines) or '暂无')))
+            if lines:
+                items.append(self._info('状态说明',
+                    '当前不在监控范围：这是保留的旧记录。可能是取消了书签、变更了名单或起追季；不会删除已有订阅或文件。\n'
+                    '等待创建订阅：符合追订条件，但 MoviePilot 还没返回创建成功。可能达到本轮上限，或上次创建失败。'
+                    '仍符合条件且预览关闭时，后续巡检会再尝试；失败原因看记录末尾。'))
         return self._layout(items)

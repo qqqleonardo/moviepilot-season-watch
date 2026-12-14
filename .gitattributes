@@ -1,0 +1,2 @@
+# Generated Vite chunks preserve upstream template-literal whitespace.
+/plugins.v3/seasonwatch/dist/assets/** linguist-generated=true whitespace=-blank-at-eol

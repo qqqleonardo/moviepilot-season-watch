@@ -111,6 +111,7 @@ class Store:
                     tmdb_id INTEGER PRIMARY KEY, library TEXT NOT NULL DEFAULT '',
                     poster TEXT NOT NULL DEFAULT '', poster_checked INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS catalog_scope_member (tmdb_id INTEGER PRIMARY KEY);
             ''')
 
     @contextmanager
@@ -142,29 +143,32 @@ class Store:
             db.execute("UPDATE season SET notified_to=? WHERE tmdb_id=? AND season=? AND state='pending'",
                        (target, *key))
 
-    def records(self, limit: int = 100):
+    def records(self, limit: int = 100, *, scope: str | None = None):
+        clause, params = self._scope_clause(scope)
         with self.db() as db:
-            return db.execute('''SELECT * FROM season
+            return db.execute('SELECT * FROM season WHERE 1=1' + clause + '''
                                  ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'writing' THEN 1
                                       WHEN 'approved' THEN 2 WHEN 'ready' THEN 2 ELSE 3 END, updated DESC, season DESC LIMIT ?''',
-                              (limit,)).fetchall()
+                              (*params, limit)).fetchall()
 
-    def save_report(self, value: str) -> None:
-        self.save_meta('report', value)
+    def save_report(self, value: str, *, scope: str | None = None) -> None:
+        self.save_meta('report' if scope is None else f'report:{scope}', value)
 
     def save_meta(self, key: str, value: str) -> None:
         with self.db() as db:
             db.execute('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', (key, value))
 
-    def report(self) -> str:
-        return self.meta('report') or '还没有执行巡检。'
+    def report(self, *, scope: str | None = None) -> str:
+        if scope is not None and self.meta('catalog_scope') != scope:
+            return '此范围还没有执行巡检。'
+        return self.meta('report' if scope is None else f'report:{scope}') or '还没有执行巡检。'
 
     def meta(self, key: str) -> str:
         with self.db() as db:
             row = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
             return row['value'] if row else ''
 
-    def save_catalog(self, rows: list[tuple], *, display_rows=()) -> None:
+    def save_catalog(self, rows: list[tuple], *, display_rows=(), scope: str | None = None) -> None:
         with self.db() as db:
             # Preserve the original start season and insertion sequence. A later
             # addition to a library must not advance an existing show's baseline.
@@ -187,27 +191,49 @@ class Store:
                        library=COALESCE(NULLIF(excluded.library, ''), catalog_display.library),
                        poster=COALESCE(NULLIF(excluded.poster, ''), catalog_display.poster)
                     ''', display_rows)
+            if scope is not None:
+                # A strict local snapshot is replaced atomically, including an
+                # empty scan. Old candidates and subscription history stay intact.
+                db.execute('DELETE FROM catalog_scope_member')
+                if scope:
+                    db.executemany('INSERT INTO catalog_scope_member (tmdb_id) VALUES (?)',
+                                   ((row[0],) for row in rows if row[3] > 0))
+                db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('catalog_scope', ?)", (scope,))
 
-    def catalog(self):
+    @staticmethod
+    def _scope_clause(scope: str | None) -> tuple[str, tuple]:
+        if scope is None:
+            return '', ()
+        return (''' AND tmdb_id IN (SELECT tmdb_id FROM catalog_scope_member)
+                    AND EXISTS (SELECT 1 FROM meta WHERE key='catalog_scope' AND value=?)''', (scope,))
+
+    def catalog(self, *, scope: str | None = None):
+        clause, params = self._scope_clause(scope)
         with self.db() as db:
-            return db.execute('SELECT * FROM catalog ORDER BY title COLLATE NOCASE, tmdb_id').fetchall()
+            return db.execute('SELECT * FROM catalog WHERE 1=1' + clause +
+                              ' ORDER BY title COLLATE NOCASE, tmdb_id', params).fetchall()
 
-    def repair_catalog_start_seasons(self) -> int:
+    def repair_catalog_start_seasons(self, *, scope: str | None = None) -> int:
         # One-time correction for older catalogs. Later preview scans must not
         # move start seasons just because someone removed files after setup.
+        key = 'library_start_v025' if scope is None else f'library_start_v025:{scope}'
+        clause, params = self._scope_clause(scope)
         with self.db() as db:
-            if not db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('library_start_v025', '1')").rowcount:
+            if not db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, '1')", (key,)).rowcount:
                 return 0
-            result = db.execute('UPDATE catalog SET first=owned + 1 WHERE owned > 0 AND first > owned + 1')
+            result = db.execute('UPDATE catalog SET first=owned + 1 WHERE owned > 0 AND first > owned + 1' +
+                                clause, params)
             return result.rowcount
 
     def catalog_display(self):
         with self.db() as db:
             return {r['tmdb_id']: r for r in db.execute('SELECT * FROM catalog_display')}
 
-    def has_catalog_show(self, tmdb_id: int) -> bool:
+    def has_catalog_show(self, tmdb_id: int, *, scope: str | None = None) -> bool:
+        clause, params = self._scope_clause(scope)
         with self.db() as db:
-            return db.execute('SELECT 1 FROM catalog WHERE tmdb_id=?', (tmdb_id,)).fetchone() is not None
+            return db.execute('SELECT 1 FROM catalog WHERE tmdb_id=?' + clause,
+                              (tmdb_id, *params)).fetchone() is not None
 
     def poster_entry(self, tmdb_id: int):
         with self.db() as db:

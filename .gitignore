@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 *.sqlite3*
 .DS_Store
+frontend/node_modules/
+plugins.v3/seasonwatch/dist/index.html

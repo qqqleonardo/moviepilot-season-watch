@@ -188,6 +188,70 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.plugin._current_watches()[259909].first_season, 2)
         self.create.assert_not_called()
 
+    def test_local_directory_filters_old_media_server_manual_and_history_candidates(self):
+        path = self.plugin.data_path / 'TV'
+        show = path / 'Local'
+        show.mkdir(parents=True)
+        (show / 'tvshow.nfo').write_text('<tvshow><title>Local Show</title><tmdbid>123</tmdbid></tvshow>')
+        (show / 'Local.S01E01.mkv').touch()
+        self.configure(watchlist='888 | 2 | | Outside Manual',
+                       catalog_enabled=True, catalog_approved=100, catalog_subscriptions=True,
+                       catalog_paths=str(path), follow_777=False)
+        module = sys.modules[type(self.plugin).__module__]
+        self.plugin._store.save_catalog([
+            (777, 'Outside Cached', 2, 1, 1, 0, 0), (999, 'Outside History', 3, 0, 0, 0, 2),
+        ])
+        self.plugin._store.queue((777, 2), 'auto')
+        self.plugin._store.save_report('Outside previous scan')
+        self.assertEqual(self.plugin._current_watches(), {})
+        with patch.object(module, 'read_media_servers') as servers, \
+                patch.object(module, 'read_subscriptions') as subscriptions:
+            self.plugin.scan()
+        servers.assert_not_called()
+        self.assertEqual(subscriptions.call_args.kwargs['only_ids'], {123})
+        self.season_lookup.assert_called_once_with(tmdbid=123)
+        self.assertEqual(set(self.plugin._current_watches()), {123})
+        form, model = self.plugin.get_form()
+        self.assertIn('Local Show', str(form))
+        self.assertNotIn('Outside', str(form))
+        status = str(self.plugin.get_page())
+        self.assertNotIn('Outside', status)
+        self.assertNotIn('777:2', status)
+        self.assertIn('扫描范围：仅指定本地目录', status)
+        self.assertFalse(model['follow_777'])
+        self.assertEqual(self.plugin._poster_for_request(888), '')
+        self.assertEqual(self.plugin._poster_for_request(777), '')
+        self.media_lookup.assert_not_called()
+        self.assertIsNotNone(self.plugin._store.get((777, 2)))
+
+    def test_changing_or_empty_local_scope_never_reuses_old_candidates(self):
+        module = sys.modules[type(self.plugin).__module__]
+        a = self.plugin.data_path / 'A'
+        b = self.plugin.data_path / 'B'
+        settings = {'watchlist': '', 'catalog_enabled': True, 'catalog_approved': 100}
+        self.configure(catalog_paths=str(a), **settings)
+
+        def local(inventory, paths, **_):
+            tmdb_id = 123 if paths == [a] else 456
+            inventory.add_owned(tmdb_id, str(tmdb_id), {1: [1]})
+
+        with patch.object(module, 'read_local_library', side_effect=local), patch.object(module, 'read_subscriptions'):
+            self.plugin.scan()
+            self.assertEqual(set(self.plugin._current_watches()), {123})
+            self.configure(catalog_paths=str(b), **settings)
+            self.assertEqual(self.plugin._current_watches(), {})
+            self.assertIn('指定目录尚未扫描', str(self.plugin.get_page()))
+            self.plugin.scan()
+            self.assertEqual(set(self.plugin._current_watches()), {456})
+
+        self.plugin._store.save_meta('catalog_refreshed', '0')
+        self.plugin._store.save_meta('catalog_attempted', '0')
+        with patch.object(module, 'read_subscriptions'):
+            self.plugin.scan()  # B does not exist; clear current strict membership.
+        self.assertEqual(self.plugin._current_watches(), {})
+        self.assertEqual({row['tmdb_id'] for row in self.plugin._store.catalog()}, {123, 456})
+        self.assertIn('目录不存在或不可读', str(self.plugin.get_page()))
+
     def test_paginated_1883_card_separates_files_check_range_and_bookmark(self):
         self.configure(watchlist='', catalog_enabled=True)
         module = sys.modules[type(self.plugin).__module__]
@@ -207,9 +271,9 @@ class AdapterTest(unittest.TestCase):
         catalog = [node for col in form[0]['content'] for node in col['content']]
         footer = next(node for node in catalog if pagination in node.get('content', []))
         self.assertEqual(catalog.index(footer), catalog.index(window) + 1)
-        notes = next(node for node in catalog if '确认名单对所有页面生效' in node.get('text', ''))
+        notes = next(node for node in catalog if node['component'] == 'details' and '名单说明' in str(node))
         self.assertEqual(catalog.index(notes), catalog.index(footer) + 1)
-        self.assertIn('取消书签并保存', notes['text'])
+        self.assertIn('取消书签并保存', str(notes))
         self.assertIn('每页 12 部', str(footer))
         card = next(components([first], 'VCard'))
         self.assertIn('媒体库 · S01 已入库 10 集', str(card))
@@ -251,6 +315,55 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual([[col['props']['cols'] for col in row['content']] for row in rows],
                          [[6, 6], [6, 6], [12]])
         self.assertTrue(defaults['preview'])
+        (preview,) = (switch for switch in components(form, 'VSwitch') if switch['props']['model'] == 'preview')
+        self.assertEqual(preview['props']['label'], '预览模式')
+        info = next(node for node in components(form, 'details') if '使用说明' in str(node))
+        self.assertNotIn('open', info['props'])
+        self.assertIn('不会建订阅或发确认消息', str(info))
+
+    def test_vue_ui_uses_dist_with_native_fallback_and_separate_monitoring_section(self):
+        self.configure()
+        with patch.object(Path, 'is_file', return_value=True):
+            self.assertEqual(self.plugin.get_render_mode(), ('vue', 'dist/assets'))
+        with patch.object(Path, 'is_file', return_value=False):
+            self.assertEqual(self.plugin.get_render_mode(), ('vuetify', None))
+        form, _ = self.plugin.get_form()
+        cols = form[0]['content']
+        monitoring = [col for col in cols if col.get('section') == 'monitoring']
+        settings = [col for col in cols if col.get('section') != 'monitoring']
+        self.assertIn('follow_123', str(monitoring))
+        self.assertNotIn('catalog_paths', str(monitoring))
+        self.assertIn('catalog_paths', str(settings))
+        self.assertNotIn('follow_123', str(settings))
+
+    def test_confirmation_only_appears_for_unreviewed_candidates(self):
+        self.configure(watchlist='', catalog_enabled=True, catalog_approved=1)
+        self.plugin._store.save_catalog([
+            (10, 'Old Show', 2, 1, 1, 0, 0),
+            (20, 'New Show', 2, 1, 1, 0, 0),
+        ])
+        form, _ = self.plugin.get_form()
+        self.assertNotIn('只预览媒体库', str(form))
+        self.assertNotIn('批次', str(form))
+        (confirmation,) = (node for node in components(form, 'VCheckbox')
+                           if node['props']['model'] == 'catalog_approved')
+        self.assertEqual((confirmation['props']['trueValue'], confirmation['props']['falseValue']), (2, 1))
+        self.assertEqual(set(self.plugin._current_watches()), {10})
+        self.configure(watchlist='', catalog_enabled=True, catalog_approved=2)
+        form, _ = self.plugin.get_form()
+        self.assertNotIn('确认并纳入当前候选', str(form))
+        self.assertIn('当前监控 2 部剧', str(form))
+
+    def test_record_display_distinguishes_scope_and_waiting_to_create(self):
+        self.configure(watchlist='123 | 3 | | Current Show', catalog_enabled=True)
+        self.plugin._store.queue((123, 2), 'auto')
+        self.plugin._store.save_catalog([(456, 'Old Show', 2, 1, 1, 0, 0)])
+        self.plugin._store.queue((456, 2), 'auto')
+        page = str(self.plugin.get_page())
+        self.assertIn('Current Show（当前不在监控范围） S02', page)
+        self.assertIn('Old Show（当前不在监控范围） S02', page)
+        self.assertIn('等待创建订阅', page)
+        self.assertIn('状态说明', page)
 
     def test_scan_reuses_tmdb_season_lookup_for_optional_poster(self):
         self.configure()
