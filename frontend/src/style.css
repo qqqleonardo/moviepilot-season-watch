@@ -23,8 +23,9 @@
 .sw-check input { appearance: auto; accent-color: rgb(var(--v-theme-primary, 143, 72, 255)); }
 .sw-bookmark { font-size: .75rem; }
 .sw-bookmark input { position: absolute; opacity: 0; }
-.sw-bookmark input:focus-visible + .mdi { outline: 2px solid currentColor; outline-offset: 2px; }
-.sw-bookmark .mdi { color: rgb(var(--v-theme-primary, 143, 72, 255)); font-size: 1.1rem; }
+.sw-icon svg { display: block; }
+.sw-bookmark input:focus-visible + svg { outline: 2px solid currentColor; outline-offset: 2px; }
+.sw-bookmark svg { color: rgb(var(--v-theme-primary, 143, 72, 255)); font-size: 1.1rem; }
 .sw-field { display: grid; gap: .22rem; font-size: .875rem; padding-block: .25rem; }
 .sw-field :is(input, textarea, select) { width: 100%; border: 1px solid rgba(var(--v-theme-on-surface, 231, 233, 241), .3); border-radius: .55rem; color: inherit; background: rgb(var(--v-theme-surface, 25, 29, 40)); padding: .45rem .6rem; }
 .sw-field small { opacity: .75; }

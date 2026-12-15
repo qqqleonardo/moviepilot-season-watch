@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { FormNodes, formSection } from './form.js'
+import { FormNodes, formSection, Icon } from './form.js'
+import { readForm } from './api.js'
 
 const props = defineProps({ api: { type: [Object, Function], required: true }, pluginId: String, initialConfig: Object })
 const emit = defineEmits(['switch', 'save', 'close', 'layout'])
@@ -11,10 +12,9 @@ const dirty = computed(() => JSON.stringify(base.value) !== JSON.stringify(model
 onMounted(async () => {
   emit('layout', { maxWidth: '62rem' })
   try {
-    const data = await props.api.get(`plugin/form/${encodeURIComponent(props.pluginId || 'SeasonWatch')}`)
-    if (!Array.isArray(data?.conf)) throw Error('未能读取插件设置')
+    const data = await readForm(props.api, props.pluginId || 'SeasonWatch', '插件设置')
     form.value = data.conf
-    model.value = { ...(data.model || initial) }
+    model.value = { ...data.model }
     base.value = { ...model.value }
   } catch (e) { error.value = e.message || '读取设置失败' }
 })
@@ -27,10 +27,10 @@ function move(event) {
   <section class="sw-shell">
     <header class="sw-header">
       <div class="sw-actions">
-        <button type="button" class="sw-icon" title="返回监控名单" aria-label="返回监控名单" @click="move('switch')"><span class="mdi mdi-arrow-left" aria-hidden="true" /></button>
+        <button type="button" class="sw-icon" title="返回监控名单" aria-label="返回监控名单" @click="move('switch')"><Icon name="arrow-left" /></button>
         <h2>插件设置</h2>
       </div>
-      <button type="button" class="sw-icon" title="关闭" aria-label="关闭" @click="move('close')"><span class="mdi mdi-close" aria-hidden="true" /></button>
+      <button type="button" class="sw-icon" title="关闭" aria-label="关闭" @click="move('close')"><Icon name="close" /></button>
     </header>
     <div class="sw-body">
       <p v-if="error" class="sw-error" role="alert">{{ error }}</p>

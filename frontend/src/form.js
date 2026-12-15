@@ -1,6 +1,21 @@
 import { defineComponent, h, ref } from 'vue'
 import './style.css'
 
+// Render controls even when the host doesn't load the Material Design font.
+const paths = {
+  history: 'M3 5v5h5 M3.5 10a9 9 0 1 1 1.4 7 M12 7v5l3 2',
+  'cog-outline': 'M10 2h4l.6 2.7 2 .9L19 4.3l2.7 4.5-2 1.9v2.6l2 1.9-2.7 4.5-2.4-1.3-2 .9L14 22h-4l-.6-2.7-2-.9L5 19.7l-2.7-4.5 2-1.9v-2.6l-2-1.9L5 4.3l2.4 1.3 2-.9Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
+  close: 'M5 5l14 14M19 5 5 19',
+  'arrow-left': 'M20 12H4m7-7-7 7 7 7',
+  bookmark: 'M5 3h14v18l-7-4-7 4Z',
+  'image-outline': 'M3 4h18v16H3Z M3 17l6-6 4 4 3-3 5 5 M15 8h.1',
+}
+export const Icon = ({ name, filled }) => h('svg', {
+  width: '1em', height: '1em', viewBox: '0 0 24 24', 'aria-hidden': 'true',
+  stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+  fill: filled ? 'currentColor' : 'none',
+}, [h('path', { d: paths[name] })])
+
 function section(node, monitoring) {
   return !node.content ? node : node.component === 'VRow'
     ? { ...node, content: node.content.filter(child => (child.section === 'monitoring') === monitoring) }
@@ -46,7 +61,7 @@ export const FormNodes = defineComponent({
           return h('label', { class: ['sw-check', bookmark && 'sw-bookmark'] }, [
             h('input', { type: 'checkbox', checked, 'aria-label': label,
               onChange: e => write(e.target.checked ? (p.trueValue ?? true) : (p.falseValue ?? false)) }),
-            bookmark ? h('span', { class: ['mdi', checked ? 'mdi-bookmark' : 'mdi-bookmark-outline'], 'aria-hidden': 'true' }) : null,
+            bookmark ? h(Icon, { name: 'bookmark', filled: checked }) : null,
             h('span', p.label),
           ])
         }
@@ -69,7 +84,7 @@ export const FormNodes = defineComponent({
             loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
             onError: () => { failed.value.add(p.src) } })
         case 'VIcon':
-          return h('span', { class: ['mdi', p.icon], 'aria-hidden': 'true' })
+          return h(Icon, { name: p.icon.replace(/^mdi-/, '') })
         case 'VCard':
           return h('article', { class: ['sw-card', p.class] }, children())
         case 'VRow':

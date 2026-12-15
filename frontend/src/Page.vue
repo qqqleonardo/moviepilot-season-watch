@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { FormNodes, formSection } from './form.js'
+import { FormNodes, formSection, Icon } from './form.js'
+import { readForm, readRecords, saveList } from './api.js'
 
 const props = defineProps({ api: { type: [Object, Function], required: true }, pluginId: String, show_switch: { type: Boolean, default: true } })
 const emit = defineEmits(['switch', 'close', 'layout'])
 const model = ref({}), form = ref([]), base = ref({}), loading = ref(true), saving = ref(false), error = ref(''), notice = ref('')
 const records = ref(null), showRecords = ref(false)
-const formPath = () => `plugin/form/${encodeURIComponent(props.pluginId || 'SeasonWatch')}`
+const pluginId = computed(() => props.pluginId || 'SeasonWatch')
+const fetchList = () => readForm(props.api, pluginId.value, '监控名单')
 const monitoring = computed(() => formSection(form.value, true))
 const monitoringKey = key => key === 'catalog_approved' || /^follow_[1-9][0-9]{0,11}$/.test(key)
 const changes = computed(() => Object.fromEntries(Object.entries(model.value).filter(([k,v]) => monitoringKey(k) && base.value[k] !== v)))
@@ -16,7 +18,6 @@ let alive = true
 onUnmounted(() => { alive = false })
 
 function reset(data) {
-  if (!Array.isArray(data?.conf) || !data.model) throw Error('未能读取监控名单')
   const saved = { ...data.model }
   form.value = data.conf
   model.value = { ...saved }
@@ -26,7 +27,7 @@ function reset(data) {
 async function load() {
   loading.value = true
   error.value = ''
-  try { const data = await props.api.get(formPath()); if (alive) reset(data) }
+  try { const data = await fetchList(); if (alive) reset(data) }
   catch (e) { if (alive) error.value = e.message || '读取监控名单失败' }
   finally { if (alive) loading.value = false }
 }
@@ -37,10 +38,9 @@ async function save() {
   saving.value = true
   error.value = ''; notice.value = ''
   try {
-    const latest = await props.api.get(formPath())
+    const latest = await fetchList()
     if (!alive) return
-    const current = latest?.model
-    if (!current || !Array.isArray(latest.conf)) throw Error('未能读取最新名单，请重试')
+    const current = latest.model
     if (['catalog_paths', 'catalog_enabled', 'catalog_approved', 'catalog_subscriptions', 'catalog_auto_new'].some(k => base.value[k] !== current[k])) {
       throw Error('监控范围已变更，请刷新名单后重新操作')
     }
@@ -51,10 +51,9 @@ async function save() {
         throw Error('候选名单已变化，请刷新后再确认')
       }
     }
-    const data = await props.api.put(`plugin/${encodeURIComponent(props.pluginId || 'SeasonWatch')}`, { ...current, ...patch })
-    if (data?.success === false) throw Error(data.message || '保存失败')
+    await saveList(props.api, pluginId.value, { ...current, ...patch })
     if (!alive) return
-    const saved = await props.api.get(formPath())
+    const saved = await fetchList()
     if (!alive) return
     reset(saved)
     records.value = null
@@ -71,9 +70,12 @@ async function openRecords() {
   showRecords.value = !showRecords.value
   if (!showRecords.value || records.value) return
   try {
-    const data = await props.api.get(`plugin/page/${encodeURIComponent(props.pluginId || 'SeasonWatch')}`)
-    if (alive) records.value = data?.page || []
-  } catch (e) { if (alive) error.value = e.message || '读取巡检记录失败' }
+    const page = await readRecords(props.api, pluginId.value)
+    if (alive) records.value = page
+  } catch (e) {
+    showRecords.value = false
+    if (alive) error.value = e.message || '读取巡检记录失败'
+  }
 }
 
 onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
@@ -84,9 +86,9 @@ onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
     <header class="sw-header">
       <h2>剧集新季追订</h2>
       <div class="sw-actions">
-        <button type="button" class="sw-icon" title="巡检记录" aria-label="巡检记录" @click="openRecords"><span class="mdi mdi-history" aria-hidden="true" /></button>
-        <button v-if="show_switch" type="button" class="sw-icon" title="插件设置" aria-label="插件设置" :disabled="saving" @click="move('switch')"><span class="mdi mdi-cog-outline" aria-hidden="true" /></button>
-        <button type="button" class="sw-icon" title="关闭" aria-label="关闭" :disabled="saving" @click="move('close')"><span class="mdi mdi-close" aria-hidden="true" /></button>
+        <button type="button" class="sw-icon" title="巡检记录" aria-label="巡检记录" @click="openRecords"><Icon name="history" /></button>
+        <button v-if="show_switch" type="button" class="sw-icon" title="插件设置" aria-label="插件设置" :disabled="saving" @click="move('switch')"><Icon name="cog-outline" /></button>
+        <button type="button" class="sw-icon" title="关闭" aria-label="关闭" :disabled="saving" @click="move('close')"><Icon name="close" /></button>
       </div>
     </header>
     <div class="sw-body">
