@@ -6,7 +6,8 @@ import { readForm, readRecords, saveList } from './api.js'
 const props = defineProps({ api: { type: [Object, Function], required: true }, pluginId: String, show_switch: { type: Boolean, default: true } })
 const emit = defineEmits(['switch', 'close', 'layout'])
 const model = ref({}), form = ref([]), base = ref({}), loading = ref(true), saving = ref(false), error = ref(''), notice = ref('')
-const records = ref(null), showRecords = ref(false)
+const records = ref(null), showRecords = ref(false), recordsLoading = ref(false)
+let recordsRequest = 0
 const pluginId = computed(() => props.pluginId || 'SeasonWatch')
 const fetchList = () => readForm(props.api, pluginId.value, '监控名单')
 const monitoring = computed(() => formSection(form.value, true))
@@ -66,16 +67,26 @@ function move(event) {
   if (!saving.value && (!dirty.value || window.confirm('监控名单改动尚未保存，确定离开？'))) emit(event)
 }
 
-async function openRecords() {
-  showRecords.value = !showRecords.value
-  if (!showRecords.value || records.value) return
+async function loadRecords() {
+  const token = ++recordsRequest
+  recordsLoading.value = true
   try {
     const page = await readRecords(props.api, pluginId.value)
-    if (alive) records.value = page
+    if (alive && token === recordsRequest) records.value = page
   } catch (e) {
-    showRecords.value = false
-    if (alive) error.value = e.message || '读取巡检记录失败'
+    if (alive && token === recordsRequest) {
+      if (!records.value) showRecords.value = false
+      error.value = e.message || '读取巡检记录失败'
+    }
+  } finally {
+    if (alive && token === recordsRequest) recordsLoading.value = false
   }
+}
+
+async function openRecords() {
+  showRecords.value = !showRecords.value
+  if (!showRecords.value) return
+  await loadRecords()
 }
 
 onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
@@ -101,6 +112,10 @@ onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
         </div>
       </div>
       <aside v-if="showRecords" class="sw-records" aria-label="巡检记录">
+        <div class="sw-records-header">
+          <span>巡检记录</span>
+          <button type="button" class="sw-secondary" :disabled="recordsLoading" @click="loadRecords">{{ recordsLoading ? '刷新中…' : '刷新' }}</button>
+        </div>
         <p v-if="!records" class="sw-status" role="status">正在读取巡检记录…</p>
         <FormNodes v-else :nodes="records" :model="{}" />
       </aside>

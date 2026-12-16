@@ -342,6 +342,8 @@ class Engine:
                     self.store.queue(key, mode)
                     if mode == 'confirm':
                         self.store.transition(key, ('ready',), 'pending')
+                    elif mode == 'auto':
+                        self.store.transition(key, ('pending',), 'ready')
                     row = self.store.get(key)
                     if row['state'] == 'pending':
                         output.append(f'{label}：待确认（编号 {key[0]}:{key[1]}）')

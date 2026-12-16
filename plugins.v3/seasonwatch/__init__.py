@@ -91,13 +91,19 @@ class SeasonWatch(_PluginBase):
         self._config['preview'] = self._config['preview'] is not False
         self._error = ''
         self._watches = {}
+        self._manual_watches = {}
+        self._catalog_paths = []
+        raw_catalog_paths = str(self._config['catalog_paths'] or '')
+        self._catalog_scope = 'invalid' if raw_catalog_paths.strip() else None
         self._store = None
         self._engine = None
         try:
-            self._manual_watches = parse_watchlist(str(self._config['watchlist'] or ''))
-            self._catalog_paths = load_library_paths(str(self._config['catalog_paths'] or ''))
+            self._store = Store(self.get_data_path() / 'seasonwatch.sqlite3')
+            self._store.reset_legacy_poster_misses()
+            self._catalog_paths = load_library_paths(raw_catalog_paths)
             path_set = '\n'.join(sorted(str(path) for path in self._catalog_paths))
             self._catalog_scope = 'local:' + sha256(path_set.encode()).hexdigest() if path_set else None
+            self._manual_watches = parse_watchlist(str(self._config['watchlist'] or ''))
             tz_name = str(self._config['timezone'] or '').strip()
             if not tz_name or tz_name.casefold() == DEFAULT_TIMEZONE.casefold():
                 tz_name = DEFAULT_TIMEZONE
@@ -115,8 +121,6 @@ class SeasonWatch(_PluginBase):
                 raise ValueError('企业微信成员 UserID 只能填一位成员，不能填 @all 或多人列表')
             if self._recipient.lower() == '@all':
                 raise ValueError('不能使用 @all，请填写一个企业微信成员 UserID')
-            self._store = Store(self.get_data_path() / 'seasonwatch.sqlite3')
-            self._store.reset_legacy_poster_misses()
             self._watches = self._current_watches()
             if self._config['enabled'] and not self._config['preview'] and not self._recipient:
                 catalog_confirm = (self._config['catalog_enabled'] is True and
@@ -461,15 +465,16 @@ class SeasonWatch(_PluginBase):
         ]}
 
     def _catalog_form(self, defaults):
+        prefix = [self._text(f'配置错误：{self._error}', **{'class': 'sw-error text-error'})] if self._error else []
         if self._store is None:
-            return [self._text('保存配置后，媒体库候选会在首次巡检生成。')]
+            return [*prefix, self._text('保存配置后，媒体库候选会在首次巡检生成。')]
         rows = self._catalog_rows()
         saved = positive(getattr(self, '_config', {}).get('catalog_approved'), 12)
         latest = max((row['seq'] for row in rows), default=0)
         manual = self._scoped_manual_watches(rows)
         if not rows and not manual:
-            return [self._text('还没有候选。启用定时巡检和媒体库候选，保存后等一轮，再重新打开配置。')]
-        fields = [{'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'}]
+            return [*prefix, self._text('还没有候选。启用定时巡检和媒体库候选，保存后等一轮，再重新打开配置。')]
+        fields = [*prefix, {'component': 'h3', 'props': {'class': 'text-subtitle-2'}, 'text': '剧集监控名单'}]
         config = self._config
         auto_new = bool(saved and config.get('catalog_auto_new') is True)
         if config.get('catalog_enabled') is True:
@@ -638,6 +643,7 @@ class SeasonWatch(_PluginBase):
                          if re.fullmatch(r'follow_[1-9][0-9]{0,11}', key) and type(value) is bool})
         catalog = self._catalog_form(defaults)
         setup = [
+            *([self._text(f'配置错误：{self._error}', **{'class': 'sw-error text-error'})] if self._error else []),
             self._switch_group(('enabled', '启用定时巡检'), ('preview', '预览模式')),
             self._switch_group(('catalog_enabled', '从媒体库生成追剧候选'),
                                ('catalog_subscriptions', '纳入仅有订阅／历史的剧（目录留空时）')),

@@ -154,6 +154,19 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.state(4), 'pending')
         self.assertEqual(self.writes, [(123, 4)])
 
+    def test_switch_from_confirm_to_auto_promotes_pending_but_keeps_skipped(self):
+        self.data[123].append(season(5))
+        self.watch = core.parse_watchlist('123 | 4 | confirm')
+        self.scan()
+        self.engine.decide(self.watch, TODAY, 'skip', (123, 4), preview=False)
+        self.assertEqual(self.state(4), 'skipped')
+        self.assertEqual(self.state(5), 'pending')
+        self.watch = core.parse_watchlist('123 | 4 | auto')
+        self.scan()
+        self.assertEqual(self.state(4), 'skipped')
+        self.assertEqual(self.state(5), 'subscribed')
+        self.assertEqual(self.writes, [(123, 5)])
+
 
 class WatchListTest(unittest.TestCase):
     def test_input_normalization(self):

@@ -129,6 +129,27 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(self.plugin.get_state())
         self.assertIn('UserID', self.plugin._error)
 
+    def test_invalid_config_preserves_catalog_and_surfaces_error_in_form(self):
+        self.configure(watchlist='', catalog_enabled=True)
+        self.plugin._store.save_catalog([(123, '保留的剧', 2, 1, 8, 0, 0)])
+        self.configure(watchlist='', catalog_enabled=True, max_add=99)
+        self.assertFalse(self.plugin.get_state())
+        form, _ = self.plugin.get_form()
+        cols = form[0]['content']
+        monitoring = [col for col in cols if col.get('section') == 'monitoring']
+        settings = [col for col in cols if col.get('section') != 'monitoring']
+        self.assertIn('配置错误：', str(monitoring))
+        self.assertIn('保留的剧', str(monitoring))
+        self.assertIn('配置错误：', str(settings))
+
+        self.configure(watchlist='', catalog_enabled=True, catalog_paths='relative/path')
+        self.assertFalse(self.plugin.get_state())
+        form, _ = self.plugin.get_form()
+        cols = form[0]['content']
+        monitoring = [col for col in cols if col.get('section') == 'monitoring']
+        self.assertIn('配置错误：', str(monitoring))
+        self.assertNotIn('保留的剧', str(monitoring))
+
     def test_library_preview_creates_bookmark_cards_but_no_subscriptions(self):
         self.configure(preview=False, watchlist='', catalog_enabled=True)
         self.assertTrue(self.plugin.get_service())
