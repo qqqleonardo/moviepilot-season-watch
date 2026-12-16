@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { FormNodes, formSection, Icon } from './form.js'
+import { FormNodes, formSection, Icon, StyleSheet } from './form.js'
 import { readForm, readRecords, saveList } from './api.js'
 
 const props = defineProps({ api: { type: [Object, Function], required: true }, pluginId: String, show_switch: { type: Boolean, default: true } })
@@ -94,6 +94,7 @@ onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
 
 <template>
   <section class="sw-shell sw-page-shell">
+    <StyleSheet />
     <header class="sw-header">
       <h2 class="sw-title">剧集新季追订</h2>
       <div class="sw-actions">

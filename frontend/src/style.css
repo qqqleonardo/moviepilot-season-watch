@@ -338,10 +338,10 @@
 
 /* Monitoring Show Cards */
 .sw-card {
-  display: flex;
+  display: flex !important;
   align-items: stretch;
-  gap: 0.8rem;
-  padding: 0.78rem;
+  gap: 0.8rem !important;
+  padding: 0.78rem !important;
   min-height: 7.4rem;
   height: 100%;
   border: 1px solid var(--sw-border);

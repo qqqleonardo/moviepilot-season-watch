@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { FormNodes, formSection, Icon } from './form.js'
+import { FormNodes, formSection, Icon, StyleSheet } from './form.js'
 import { readForm } from './api.js'
 
 const props = defineProps({ api: { type: [Object, Function], required: true }, pluginId: String, initialConfig: Object })
@@ -44,6 +44,7 @@ function move(event) {
 
 <template>
   <section class="sw-shell sw-config-shell">
+    <StyleSheet />
     <header class="sw-header">
       <div class="sw-actions">
         <button type="button" class="sw-icon sw-icon-back" title="返回监控名单" aria-label="返回监控名单" @click="move('switch')"><Icon name="arrow-left" /></button>

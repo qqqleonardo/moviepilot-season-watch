@@ -1,5 +1,7 @@
 import { defineComponent, h, ref } from 'vue'
-import './style.css'
+import styleText from './style.css?inline'
+
+export const StyleSheet = () => h('style', { 'data-seasonwatch': '' }, styleText)
 
 // Render controls even when the host doesn't load the Material Design font.
 const paths = {
