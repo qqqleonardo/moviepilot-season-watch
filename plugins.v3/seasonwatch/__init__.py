@@ -67,7 +67,7 @@ class SeasonWatch(_PluginBase):
     plugin_name = '剧集新季追订'
     plugin_desc = '按 TMDB 巡检整剧名单，开播时自动按季追订，或通过企业微信文字确认。'
     plugin_icon = ''
-    plugin_version = '0.2.9'
+    plugin_version = '0.2.10'
     plugin_author = 'SeasonWatch'
     author_url = ''
     plugin_config_prefix = 'seasonwatch_'

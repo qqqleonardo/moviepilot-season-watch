@@ -11,6 +11,7 @@ const paths = {
   'arrow-left': 'M20 12H4m7-7-7 7 7 7',
   bookmark: 'M5 3h14v18l-7-4-7 4Z',
   'image-outline': 'M3 4h18v16H3Z M3 17l6-6 4 4 3-3 5 5 M15 8h.1',
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm9 16-4.35-4.35',
 }
 export const Icon = ({ name, filled }) => h('svg', {
   width: '1em', height: '1em', viewBox: '0 0 24 24', 'aria-hidden': 'true',
