@@ -53,12 +53,22 @@ export const FormNodes = defineComponent({
             button('›', () => write(current + 1), { disabled: current === p.length, 'aria-label': '下一页' }),
           ])
         }
-        case 'VCheckbox':
         case 'VSwitch': {
           const checked = read() === (p.trueValue ?? true)
-          const bookmark = p.trueIcon === 'mdi-bookmark'
           const label = p['aria-label'] || p.label
-          return h('label', { class: ['sw-check', bookmark && 'sw-bookmark'] }, [
+          return h('label', { class: ['sw-switch', checked && 'is-checked'] }, [
+            h('input', { type: 'checkbox', role: 'switch', checked, 'aria-label': label,
+              onChange: e => write(e.target.checked ? (p.trueValue ?? true) : (p.falseValue ?? false)) }),
+            h('span', { class: 'sw-switch-track', 'aria-hidden': 'true' }),
+            h('span', { class: 'sw-switch-label' }, p.label),
+          ])
+        }
+        case 'VCheckbox': {
+          const checked = read() === (p.trueValue ?? true)
+          const bookmark = p.trueIcon === 'mdi-bookmark'
+          const approval = p.model === 'catalog_approved'
+          const label = p['aria-label'] || p.label
+          return h('label', { class: ['sw-check', bookmark && 'sw-bookmark', approval && 'sw-approval', checked && 'is-checked'] }, [
             h('input', { type: 'checkbox', checked, 'aria-label': label,
               onChange: e => write(e.target.checked ? (p.trueValue ?? true) : (p.falseValue ?? false)) }),
             bookmark ? h(Icon, { name: 'bookmark', filled: checked }) : null,

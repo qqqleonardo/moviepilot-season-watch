@@ -82,21 +82,26 @@ onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
 </script>
 
 <template>
-  <section class="sw-shell">
+  <section class="sw-shell sw-page-shell">
     <header class="sw-header">
-      <h2>剧集新季追订</h2>
+      <h2 class="sw-title">剧集新季追订</h2>
       <div class="sw-actions">
-        <button type="button" class="sw-icon" title="巡检记录" aria-label="巡检记录" @click="openRecords"><Icon name="history" /></button>
-        <button v-if="show_switch" type="button" class="sw-icon" title="插件设置" aria-label="插件设置" :disabled="saving" @click="move('switch')"><Icon name="cog-outline" /></button>
-        <button type="button" class="sw-icon" title="关闭" aria-label="关闭" :disabled="saving" @click="move('close')"><Icon name="close" /></button>
+        <button type="button" class="sw-action-btn" :class="{ 'is-active': showRecords }" title="巡检记录" aria-label="巡检记录" @click="openRecords"><Icon name="history" /><span>巡检记录</span></button>
+        <button v-if="show_switch" type="button" class="sw-action-btn" title="插件设置" aria-label="插件设置" :disabled="saving" @click="move('switch')"><Icon name="cog-outline" /><span>设置</span></button>
+        <button type="button" class="sw-icon sw-icon-close" title="关闭" aria-label="关闭" :disabled="saving" @click="move('close')"><Icon name="close" /></button>
       </div>
     </header>
     <div class="sw-body">
-      <p v-if="loading" role="status">正在读取剧集…</p>
-      <p v-if="error" class="sw-error" role="alert">{{ error }} <button type="button" @click="move('close')" v-if="!form.length">关闭</button></p>
-      <button v-if="error && !loading && !saving" type="button" @click="!dirty || windowConfirm() ? load() : undefined">重新读取</button>
+      <p v-if="loading" class="sw-status" role="status">正在读取剧集…</p>
+      <div v-if="error" class="sw-error-banner" role="alert">
+        <span class="sw-error">{{ error }}</span>
+        <div class="sw-error-actions">
+          <button v-if="!loading && !saving" type="button" class="sw-secondary" @click="!dirty || windowConfirm() ? load() : undefined">重新读取</button>
+          <button v-if="!form.length" type="button" class="sw-secondary" @click="move('close')">关闭</button>
+        </div>
+      </div>
       <aside v-if="showRecords" class="sw-records" aria-label="巡检记录">
-        <p v-if="!records" role="status">正在读取巡检记录…</p>
+        <p v-if="!records" class="sw-status" role="status">正在读取巡检记录…</p>
         <FormNodes v-else :nodes="records" :model="{}" />
       </aside>
       <fieldset v-if="form.length && !loading" class="sw-list" :disabled="saving">
@@ -104,7 +109,7 @@ onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
       </fieldset>
     </div>
     <footer v-if="dirty || notice" class="sw-footer">
-      <span role="status">{{ dirty ? '名单有未保存的修改' : notice }}</span>
+      <span class="sw-footer-status" :class="dirty ? 'is-dirty' : 'is-notice'" role="status">{{ dirty ? '名单有未保存的修改' : notice }}</span>
       <button v-if="dirty" type="button" class="sw-primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存名单' }}</button>
     </footer>
   </section>
