@@ -107,6 +107,19 @@ class LibraryTest(unittest.TestCase):
         p = self.media(); f = p/'Theme.M4A'; f.touch()
         self.assertEqual(library.existing_theme(p), f)
 
+    def test_tv_existing_theme_detects_season_and_theme_music_dirs(self):
+        show = self.media('VisionQuest', 'tv', 777)
+        s1 = show / 'Season 1'; s1.mkdir()
+        theme = s1 / 'theme.mp3'; theme.write_bytes(b'season theme')
+        self.assertEqual(library.existing_theme(show, 'tv'), theme)
+        rows, _ = library.scan_library(self.roots)
+        self.assertTrue(rows[0]['exists'])
+
+        show2 = self.media('ThemeSubdir', 'tv', 778)
+        tm = show2 / 'theme-music'; tm.mkdir()
+        song = tm / 'ost.mp3'; song.write_bytes(b'ost')
+        self.assertEqual(library.existing_theme(show2, 'tv'), song)
+
     def test_cancel_scan(self):
         self.media()
         with self.assertRaises(InterruptedError): library.scan_library(self.roots, active=lambda: False)
@@ -292,6 +305,49 @@ class EngineTest(LibraryTest):
         self.assertEqual(listed['total'], 1)
         self.assertEqual(listed['items'][0]['display_state'], 'downloaded')
         self.assertEqual(listed['stats']['downloaded'], 1)
+
+    def test_tv_season_publish_links_all_seasons_and_falls_back_to_root(self):
+        show = self.media('MultiSeason', 'tv', 801)
+        s1 = show / 'Season 1'; s2 = show / 'Season 2'
+        s1.mkdir(); s2.mkdir()
+        src = show / '.src'; src.write_bytes(b'season audio')
+        self.assertTrue(downloads.publish(src, show, self.roots, 'tv', threading.Event(), tv_location='season'))
+        self.assertTrue((s1 / 'theme.mp3').is_file())
+        self.assertTrue((s2 / 'theme.mp3').is_file())
+        self.assertEqual((s1 / 'theme.mp3').stat().st_ino, (s2 / 'theme.mp3').stat().st_ino)
+        self.assertFalse((show / 'theme.mp3').exists())
+        # Already has theme in Season -> never overwrite.
+        self.assertFalse(downloads.publish(src, show, self.roots, 'tv', threading.Event(), tv_location='season'))
+
+        flat_show = self.media('NoSeasonDir', 'tv', 802)
+        src2 = flat_show / '.src'; src2.write_bytes(b'fallback audio')
+        self.assertTrue(downloads.publish(src2, flat_show, self.roots, 'tv', threading.Event(), tv_location='season'))
+        self.assertTrue((flat_show / 'theme.mp3').is_file())
+
+    def test_delete_theme_respects_preview_and_removes_season_and_theme_music_files(self):
+        show = self.media('Removable', 'tv', 901)
+        s1 = show / 'Season 1'; s1.mkdir()
+        (s1 / 'theme.mp3').write_bytes(b'old theme')
+        tm = show / 'theme-music'; tm.mkdir()
+        (tm / 'alt.mp3').write_bytes(b'alt theme')
+        (s1 / 'Removable.S01E01.mkv').write_bytes(b'video')
+        self.engine.scan()
+        row = self.engine.listing()['items'][0]
+        self.assertEqual(row['display_state'], 'existing')
+        with self.assertRaises(ValueError):
+            self.engine.delete_theme(row['id'])
+        self.assertTrue((s1 / 'theme.mp3').exists())
+
+        self.engine.config['preview'] = False
+        removed = self.engine.delete_theme(row['id'])
+        self.assertEqual(removed, 2)
+        self.assertFalse((s1 / 'theme.mp3').exists())
+        self.assertFalse(tm.exists())
+        self.assertTrue((s1 / 'Removable.S01E01.mkv').exists())
+        self.assertTrue((show / 'tvshow.nfo').exists())
+        updated = self.engine.listing()['items'][0]
+        self.assertEqual(updated['has_file'], 0)
+        self.assertEqual(updated['display_state'], 'new')
 
     def test_download_command_and_mp3_validation(self):
         p=self.media(); commands=[]

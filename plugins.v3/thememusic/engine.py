@@ -6,7 +6,7 @@ from time import time
 from zoneinfo import ZoneInfo
 
 from .download import download, runtime_status
-from .library import check_directory, existing_theme, scan_library, scope_key, youtube_url
+from .library import check_directory, delete_themes, existing_theme, scan_library, scope_key, youtube_url
 from .provider import lookup
 from .store import Store
 
@@ -89,6 +89,21 @@ class Engine:
         finally:
             self.lock.release()
 
+    def delete_theme(self, ident):
+        if self.config['preview']:
+            raise ValueError('预览模式不删除本地音乐，请在设置中关闭预览后再试')
+        if not self.lock.acquire(blocking=False):
+            raise ValueError('任务运行中，完成后再删除本地音乐')
+        try:
+            row = self._row(ident)
+            removed = delete_themes(row['path'], self.roots, row['kind'])
+            next_state = 'matched' if (row['manual_url'] or row['url']) else 'new'
+            note = '已删除本地主题音乐，可重新匹配或下载' if removed else '本地已无主题音乐文件'
+            self.store.update(ident, has_file=0, retry_at=0, state=next_state, note=note)
+            return removed
+        finally:
+            self.lock.release()
+
     def scan(self, auto=False):
         self.progress['message'] = '扫描指定目录'
         rows, warnings = scan_library(self.roots, active=lambda: not self.stop.is_set())
@@ -138,7 +153,7 @@ class Engine:
             raise ValueError('预览模式不下载')
         if row['ignored']:
             raise ValueError('这部影视已忽略，请先恢复')
-        if existing_theme(row['path']):
+        if existing_theme(row['path'], row['kind']):
             self.store.update(ident, has_file=1, note='已有主题音乐，未覆盖')
             return
         if not (row['manual_url'] or row['url']):

@@ -14,6 +14,7 @@ VIDEO = {'.mkv', '.mp4', '.avi', '.m4v', '.mov', '.ts', '.strm', '.wmv', '.iso'}
 AUDIO = {'.mp3', '.m4a', '.flac', '.wav', '.ogg', '.opus', '.aac', '.wma'}
 SKIP_DIRS = {'@eadir', '#recycle', '$recycle.bin', 'system volume information'}
 EXTRA_VIDEO_RE = re.compile(r'(?i)(?:^|[._\-\s])(trailer|sample|featurette|behindthescenes|deleted|interview|short)\d*$')
+SEASON_DIR_RE = re.compile(r'(?i)^(?:season[\s._-]*\d+|s\d{1,4}|第\s*\d+\s*季|specials)$')
 
 
 def youtube_url(raw):
@@ -79,12 +80,58 @@ def check_directory(path, roots, kind):
     return path
 
 
-def existing_theme(folder):
-    # Even a zero-byte or linked theme is treated as existing; never overwrite it.
-    for p in sorted(Path(folder).iterdir()):
+def season_dirs(folder):
+    folder = Path(folder)
+    result = []
+    for p in sorted(folder.iterdir()):
+        if (not p.name.startswith('.') and p.name.casefold() not in SKIP_DIRS
+                and not p.is_symlink() and p.is_dir() and SEASON_DIR_RE.fullmatch(p.name)):
+            result.append(p)
+    return result
+
+
+def _themes_in_dir(directory):
+    found = []
+    for p in sorted(Path(directory).iterdir()):
         if p.stem.casefold() == 'theme' and p.suffix.casefold() in AUDIO:
-            return p
-    return None
+            found.append(p)
+        elif p.name.casefold() == 'theme-music' and not p.is_symlink() and p.is_dir():
+            for child in sorted(p.iterdir()):
+                if child.suffix.casefold() in AUDIO:
+                    found.append(child)
+    return found
+
+
+def existing_themes(folder, kind='movie'):
+    # Even a zero-byte or linked theme is treated as existing; never overwrite it.
+    folder = Path(folder)
+    found = _themes_in_dir(folder)
+    if kind == 'tv':
+        for sdir in season_dirs(folder):
+            found.extend(_themes_in_dir(sdir))
+    return found
+
+
+def existing_theme(folder, kind='movie'):
+    found = existing_themes(folder, kind)
+    return found[0] if found else None
+
+
+def delete_themes(folder, roots, kind='movie'):
+    folder = check_directory(folder, roots, kind)
+    removed = 0
+    for path in existing_themes(folder, kind):
+        check_directory(path.parent, roots, kind)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('本地主题音乐为符号链接，已跳过删除')
+        path.unlink()
+        removed += 1
+        if path.parent.name.casefold() == 'theme-music':
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+    return removed
 
 
 def read_nfo(path, kind):
@@ -169,7 +216,7 @@ def scan_library(roots, active=lambda: True):
                 info = read_nfo(nfos[0], kind)
                 check_directory(p, roots, kind)
                 ident = hashlib.sha256(f'{kind}:{p}:{info["tmdb_id"]}'.encode()).hexdigest()[:24]
-                theme = existing_theme(p)
+                theme = existing_theme(p, kind)
                 rows.append(dict(info, id=ident, kind=kind, path=str(p), exists=bool(theme)))
                 seen.add(str(p))
             except (ValueError, OSError, ET.ParseError) as e:

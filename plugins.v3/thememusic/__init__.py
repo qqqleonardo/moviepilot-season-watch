@@ -32,7 +32,8 @@ from .engine import Engine
 from .library import existing_theme, roots_from_config
 
 DEFAULTS = {'enabled': False, 'watch_transfer': True, 'preview': True, 'auto_download': False, 'movie_paths': '',
-            'tv_paths': '', 'cron': '0 */6 * * *', 'max_downloads': 3, 'cookies_file': '', 'proxy': ''}
+            'tv_paths': '', 'tv_theme_location': 'root', 'cron': '0 */6 * * *', 'max_downloads': 3,
+            'cookies_file': '', 'proxy': ''}
 
 
 def _on_transfer_complete(func):
@@ -83,7 +84,7 @@ class ThemeMusic(_PluginBase):
     plugin_name = '影视主题音乐'
     plugin_desc = '按 TMDB ID 匹配 ThemerrDB 标志性配乐，试听、手动指定及下载到媒体目录。'
     plugin_icon = ''
-    plugin_version = '0.1.0'
+    plugin_version = '0.1.1'
     plugin_author = 'qqqleonardo'
     author_url = 'https://github.com/qqqleonardo'
     plugin_config_prefix = 'thememusic_'
@@ -115,6 +116,10 @@ class ThemeMusic(_PluginBase):
             if proxy and (urlsplit(proxy).scheme not in ('http','https','socks5','socks5h') or not urlsplit(proxy).hostname):
                 raise ValueError('代理地址格式无效，只支持 HTTP/HTTPS/SOCKS5')
             self._config['proxy'] = proxy
+            tv_loc = str(self._config.get('tv_theme_location') or 'root').strip()
+            if tv_loc not in ('root', 'season'):
+                raise ValueError('电视剧保存位置只能是 root 或 season')
+            self._config['tv_theme_location'] = tv_loc
             roots = roots_from_config(self._config)
             self._engine = Engine(self.get_data_path(), roots, self._config, self._guard)
         except (ValueError, OSError, TypeError) as e:
@@ -187,6 +192,7 @@ class ThemeMusic(_PluginBase):
             ('preview','预览模式','VSwitch'),('auto_download','自动下载已匹配音乐','VSwitch'),
             ('movie_paths','电影目录（容器内路径，每行一个）','VTextarea'),
             ('tv_paths','电视剧目录（容器内路径，每行一个）','VTextarea'),
+            ('tv_theme_location','电视剧音乐保存位置（root 或 season）','VTextField'),
             ('cron','计划（Asia/Shanghai）','VTextField'),
             ('max_downloads','每轮最多下载数','VTextField'),
             ('cookies_file','Cookies 文件路径（可选，不要粘贴内容）','VTextField'),
@@ -235,6 +241,8 @@ class ThemeMusic(_PluginBase):
                     if not isinstance(url, str) or len(url) > 2048:
                         raise ValueError('音乐链接无效')
                     engine.select(ident, url=url)
+                elif body.get('action') == 'delete':
+                    engine.delete_theme(ident)
                 else:
                     raise ValueError('未知操作')
             except ValueError as e:
@@ -244,7 +252,7 @@ class ThemeMusic(_PluginBase):
         def audio(ident: str):
             try:
                 row = require_engine()._row(ident)
-                path = existing_theme(row['path'])
+                path = existing_theme(row['path'], row['kind'])
                 if not path or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 50*1024*1024:
                     raise ValueError('没有可试听的本地音频，或文件超过 50MB')
                 return FileResponse(path, headers={'Cache-Control': 'private, no-store'})

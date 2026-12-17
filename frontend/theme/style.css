@@ -212,6 +212,20 @@
   background: rgba(var(--tm-primary), 0.2);
 }
 
+.tm-shell .tm-btn-danger {
+  padding: 0.32rem 0.6rem;
+  font-size: 0.75rem;
+  border-color: rgba(var(--tm-error), 0.32);
+  background: rgba(var(--tm-error), 0.08);
+  color: rgb(var(--tm-error));
+  font-weight: 550;
+}
+
+.tm-shell .tm-btn-danger:hover:not(:disabled) {
+  border-color: rgba(var(--tm-error), 0.55);
+  background: rgba(var(--tm-error), 0.16);
+}
+
 .tm-shell .tm-btn-outline {
   padding: 0.32rem 0.6rem;
   font-size: 0.75rem;

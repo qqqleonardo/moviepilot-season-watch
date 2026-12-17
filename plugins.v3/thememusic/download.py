@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .library import check_directory, existing_theme, youtube_url
+from .library import check_directory, existing_theme, season_dirs, youtube_url
 
 LIMIT = 50 * 1024 * 1024
 
@@ -88,20 +88,13 @@ def validate_audio(path, stopped):
         raise ValueError('输出音频无效或时长不在 10 秒至 15 分钟内')
 
 
-def publish(source, folder, roots, kind, stopped):
-    """Create theme.mp3 atomically without overwrite; fall back to O_EXCL copy on non-hardlink FS."""
-    folder = check_directory(folder, roots, kind)
-    if stopped.is_set():
-        raise InterruptedError('任务已停止')
-    if existing_theme(folder):
-        return False
-    target = folder / 'theme.mp3'
-    # source is a private, validated file in a TemporaryDirectory under folder.
+def _write_one(source, dest_dir):
+    target = dest_dir / 'theme.mp3'
     try:
         os.link(source, target, follow_symlinks=False)
-        return True
+        return target
     except FileExistsError:
-        return False
+        return None
     except OSError as e:
         if e.errno not in (errno.EPERM, errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP), errno.EXDEV, errno.EINVAL):
             raise RuntimeError('无法原子保存音频，请检查目录写权限及文件系统支持') from e
@@ -111,7 +104,7 @@ def publish(source, folder, roots, kind, stopped):
     try:
         fd = os.open(target, flags, 0o644)
     except FileExistsError:
-        return False
+        return None
     except OSError as e:
         raise RuntimeError('无法保存音频，请检查目录写权限') from e
     try:
@@ -123,7 +116,36 @@ def publish(source, folder, roots, kind, stopped):
         except OSError:
             pass
         raise RuntimeError('写入音频失败，请检查目录写权限或剩余空间') from e
-    return True
+    return target
+
+
+def publish(source, folder, roots, kind, stopped, tv_location='root'):
+    """Create theme.mp3 atomically without overwrite; supports TV root or Season folders."""
+    folder = check_directory(folder, roots, kind)
+    if stopped.is_set():
+        raise InterruptedError('任务已停止')
+    if existing_theme(folder, kind):
+        return False
+    targets = season_dirs(folder) if (kind == 'tv' and tv_location == 'season') else []
+    if not targets:
+        targets = [folder]
+    created = []
+    try:
+        for dest_dir in targets:
+            check_directory(dest_dir, roots, kind)
+            if stopped.is_set():
+                raise InterruptedError('任务已停止')
+            written = _write_one(source, dest_dir)
+            if written is not None:
+                created.append(written)
+    except Exception:
+        for path in created:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return bool(created)
 
 
 def download(row, roots, config, stopped):
@@ -131,7 +153,7 @@ def download(row, roots, config, stopped):
     if not status['ready']:
         raise RuntimeError('缺少下载依赖：' + '、'.join(k for k, ok in status['checks'].items() if not ok))
     folder = check_directory(row['path'], roots, row['kind'])
-    if existing_theme(folder):
+    if existing_theme(folder, row['kind']):
         return False
     url = youtube_url(row['manual_url'] or row['url'])
     with tempfile.TemporaryDirectory(prefix='.thememusic-', dir=folder) as tmp:
@@ -158,4 +180,5 @@ def download(row, roots, config, stopped):
         run([*command, url], stopped, max_dir=tmp)
         output = Path(tmp) / 'theme.mp3'
         validate_audio(output, stopped)
-        return publish(output, folder, roots, row['kind'], stopped)
+        return publish(output, folder, roots, row['kind'], stopped,
+                       tv_location=config.get('tv_theme_location', 'root'))

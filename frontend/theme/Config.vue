@@ -86,6 +86,14 @@ function move(event) { if (!dirty.value || window.confirm('设置未保存，确
           <textarea v-model="model.tv_paths" rows="4" placeholder="容器内绝对路径，每行一个；读取 tvshow.nfo 的 TMDB ID" />
           <small>目录留空就不扫描这一类。只读取指定目录，不自动扩展到整个媒体服务器。需要已刮削、含 TMDB ID 的 NFO 文件。</small>
         </label>
+        <label class="tm-field">
+          <span>电视剧音乐保存位置</span>
+          <select v-model="model.tv_theme_location">
+            <option value="root">剧集根目录（剧名/theme.mp3）</option>
+            <option value="season">季目录（剧名/Season x/theme.mp3，适配 Emby 季目录播放）</option>
+          </select>
+          <small>扫描时会自动识别剧集根目录、theme-music 及 Season 目录里的已有音乐。选择「季目录」时多季剧优先硬链接共享同一文件；无季子目录时自动回退到剧集根目录。</small>
+        </label>
         <div class="tm-setting-row">
           <label class="tm-field">
             <span>定时计划（Asia/Shanghai）</span>

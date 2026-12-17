@@ -72,6 +72,13 @@ async function saveSource(row) {
   if (!error.value) editId.value = ''
 }
 
+async function removeLocal(row) {
+  if (busy.value || data.value?.preview) return
+  if (!window.confirm(`确定删除「${row.title}」的本地主题音乐文件吗？此操作无法撤销。`)) return
+  if (audioTitle.value === row.title) stopAudio()
+  await act(() => api.action(row.id, 'delete'), '已删除本地主题音乐')
+}
+
 onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
 onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio() })
 </script>
@@ -170,6 +177,7 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio() })
             </div>
             <div class="tm-card-buttons">
               <button v-if="row.has_file" type="button" class="tm-btn-soft" @click="listen(row)"><Icon name="play" :size="13" />试听本地</button>
+              <button v-if="row.has_file" type="button" class="tm-btn-danger" :disabled="busy || data.preview" :title="data.preview ? '预览模式不删除本地文件' : '删除本地主题音乐'" @click="removeLocal(row)"><Icon name="trash" :size="13" />删除</button>
               <a v-if="row.play_url" class="tm-btn-outline" :href="row.play_url" target="_blank" rel="noopener noreferrer">试听来源 ↗</a>
               <button type="button" class="tm-btn-outline" :class="{ 'is-active': editId === row.id }" :disabled="busy" @click="edit(row)"><Icon name="link" :size="13" />指定链接</button>
               <button v-if="!row.has_file" type="button" class="tm-primary tm-btn-sm" :disabled="busy || data.preview || !data.runtime.ready || !!row.ignored || !row.play_url" @click="act(() => api.action(row.id, 'download'), '下载任务已提交')"><Icon name="download" :size="13" />下载</button>
@@ -207,8 +215,8 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio() })
 
         <details class="tm-info-box">
           <summary>ⓘ 匹配与保存说明</summary>
-          <p>ThemerrDB 是社区选曲，不代表每首都符合你的喜好。试听来源会在新标签打开 YouTube；本地音频可直接试听。</p>
-          <p>只下载你有权保存的内容，不绕过付费或 DRM。每部电影、整部剧分别保存一份 theme.mp3，不自动复制到每一季。未收录时可手动指定链接。</p>
+          <p>ThemerrDB 是社区选曲，不代表每首都符合你的喜好。试听来源会在新标签打开 YouTube；本地音频可直接试听，不满意可在关闭预览模式后删除再重新指定链接下载。</p>
+          <p>只下载你有权保存的内容，不绕过付费或 DRM。电视剧支持在设置中选择保存至剧集根目录或 Season 季目录，扫描时会自动识别根目录、theme-music 与 Season 目录中的已有音乐。</p>
         </details>
       </template>
     </main>

@@ -13,6 +13,7 @@ const paths = {
   play: 'M8 5v14l11-7Z',
   download: 'M12 3v12m0 0-4-4m4 4 4-4M4 19h16',
   link: 'M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.7 5.2M14 11a5 5 0 0 0-7.07 0L4.8 13.12a5 5 0 1 0 7.07 7.07L13.3 18.8',
+  trash: 'M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 11v6M14 11v6',
 }
 
 export const Icon = ({ name, size = 18 }) => h('svg', {
