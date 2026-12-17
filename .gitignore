@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 frontend/node_modules/
 plugins.v3/seasonwatch/dist/index.html
+plugins.v3/thememusic/dist/index.html
+.venv/
+*cookies*.txt
