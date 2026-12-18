@@ -84,7 +84,7 @@ class ThemeMusic(_PluginBase):
     plugin_name = '影视主题音乐'
     plugin_desc = '按 TMDB ID 匹配 ThemerrDB 标志性配乐，试听、手动指定及下载到媒体目录。'
     plugin_icon = ''
-    plugin_version = '0.1.2'
+    plugin_version = '0.1.3'
     plugin_author = 'qqqleonardo'
     author_url = 'https://github.com/qqqleonardo'
     plugin_config_prefix = 'thememusic_'

@@ -27,11 +27,12 @@
     "name": "影视主题音乐",
     "description": "按 TMDB ID 查询 ThemerrDB，试听代表性配乐，下载 theme.mp3；支持手动指定和目录限域。",
     "labels": "媒体库,主题音乐,ThemerrDB",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "author": "qqqleonardo",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.1.3": "已有本地音乐的影视扫描时也会只读匹配 ThemerrDB 来源链接，方便对比试听后直接删除重下。",
       "v0.1.2": "优先读取媒体目录本地 poster.jpg 等海报图，并补充已有音乐影片的 TMDB 缓存海报兜底。",
       "v0.1.1": "电视剧支持识别与保存至 Season 季目录及 theme-music 子目录；支持删除本地已有主题音乐。",
       "v0.1.0": "电影与电视剧目录扫描、ThemerrDB 精确匹配、入库自动匹配、试听、手动链接、预览、忽略及定时下载；保护已有音乐。"

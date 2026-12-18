@@ -347,6 +347,7 @@ class EngineTest(LibraryTest):
         self.engine.scan()
         row = self.engine.listing()['items'][0]
         self.assertEqual(row['display_state'], 'existing')
+        self.assertIn('youtube.com/watch?v=abcdefghijk', row['play_url'])
         with self.assertRaises(ValueError):
             self.engine.delete_theme(row['id'])
         self.assertTrue((s1 / 'theme.mp3').exists())
@@ -360,7 +361,7 @@ class EngineTest(LibraryTest):
         self.assertTrue((show / 'tvshow.nfo').exists())
         updated = self.engine.listing()['items'][0]
         self.assertEqual(updated['has_file'], 0)
-        self.assertEqual(updated['display_state'], 'new')
+        self.assertEqual(updated['display_state'], 'matched')
 
     def test_download_command_and_mp3_validation(self):
         p=self.media(); commands=[]

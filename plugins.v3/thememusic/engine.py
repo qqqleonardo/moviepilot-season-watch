@@ -141,10 +141,7 @@ class Engine:
             if self.stop.is_set():
                 raise InterruptedError()
             self.progress.update(done=i, message='匹配：' + row['title'])
-            if row['ignored'] or row['has_file']:
-                if row['has_file'] and not row['poster'] and not existing_poster(row['path']):
-                    if fallback_poster := _host_poster(row['kind'], row['tmdb_id']):
-                        self.store.update(row['id'], poster=fallback_poster)
+            if row['ignored']:
                 continue
             if not row['manual_url']:
                 key = f'{row["kind"]}:{row["tmdb_id"]}'
@@ -158,14 +155,19 @@ class Engine:
                     except Exception as e:
                         result = {'url': '', 'poster': '', 'state': 'error', 'note': str(e)}
                     self.store.cache(key, result, 900 if result['state'] == 'error' else 86400)
-                values = dict(url=result['url'], poster=result['poster'] or row['poster'])
-                # A metadata refresh must not hide the last download error while
-                # that item is cooling down. The source itself can still update.
-                if not (row['state'] == 'error' and row['retry_at'] > time() and result['url']):
+                poster = result['poster'] or row['poster']
+                if not poster and not existing_poster(row['path']):
+                    poster = _host_poster(row['kind'], row['tmdb_id'])
+                values = dict(url=result['url'], poster=poster)
+                # Preserve existing/downloaded status for items that already have local music,
+                # and never hide a cooling-down download error during a metadata refresh.
+                if not row['has_file'] and not (row['state'] == 'error' and row['retry_at'] > time() and result['url']):
                     values.update(state=result['state'], note=result['note'])
                 self.store.update(row['id'], **values)
+            if row['has_file']:
+                continue
             current = self.store.get(row['id'], self.scope)
-            if can_auto and attempts < self.config['max_downloads'] and current['retry_at'] <= time() and (current['url'] or current['manual_url']):
+            if can_auto and not current['has_file'] and attempts < self.config['max_downloads'] and current['retry_at'] <= time() and (current['url'] or current['manual_url']):
                 attempts += 1
                 self._download(row['id'])
                 if self.stop.wait(5):
