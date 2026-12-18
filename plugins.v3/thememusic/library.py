@@ -10,8 +10,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 MAX_NFO = 1024 * 1024
+MAX_POSTER = 10 * 1024 * 1024
 VIDEO = {'.mkv', '.mp4', '.avi', '.m4v', '.mov', '.ts', '.strm', '.wmv', '.iso'}
 AUDIO = {'.mp3', '.m4a', '.flac', '.wav', '.ogg', '.opus', '.aac', '.wma'}
+IMAGE = {'.jpg', '.jpeg', '.png', '.webp'}
 SKIP_DIRS = {'@eadir', '#recycle', '$recycle.bin', 'system volume information'}
 EXTRA_VIDEO_RE = re.compile(r'(?i)(?:^|[._\-\s])(trailer|sample|featurette|behindthescenes|deleted|interview|short)\d*$')
 SEASON_DIR_RE = re.compile(r'(?i)^(?:season[\s._-]*\d+|s\d{1,4}|第\s*\d+\s*季|specials)$')
@@ -115,6 +117,38 @@ def existing_themes(folder, kind='movie'):
 def existing_theme(folder, kind='movie'):
     found = existing_themes(folder, kind)
     return found[0] if found else None
+
+
+def existing_poster(folder):
+    folder = Path(folder)
+    if not folder.is_dir():
+        return None
+    buckets = ([], [], [], [])
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return None
+    for p in entries:
+        if p.suffix.casefold() not in IMAGE or p.is_symlink():
+            continue
+        try:
+            if not p.is_file() or not 0 < p.stat().st_size <= MAX_POSTER:
+                continue
+        except OSError:
+            continue
+        stem = p.stem.casefold()
+        if stem == 'poster':
+            buckets[0].append(p)
+        elif stem == 'folder':
+            buckets[1].append(p)
+        elif stem.endswith('-poster'):
+            buckets[2].append(p)
+        elif stem == 'cover':
+            buckets[3].append(p)
+    for bucket in buckets:
+        if bucket:
+            return bucket[0]
+    return None
 
 
 def delete_themes(folder, roots, kind='movie'):

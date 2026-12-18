@@ -120,6 +120,19 @@ class LibraryTest(unittest.TestCase):
         song = tm / 'ost.mp3'; song.write_bytes(b'ost')
         self.assertEqual(library.existing_theme(show2, 'tv'), song)
 
+    def test_existing_poster_prioritizes_standard_files_and_skips_symlinks(self):
+        film = self.media('F1', 'movie', 911430)
+        self.assertIsNone(library.existing_poster(film))
+        named = film / 'F1-poster.jpg'; named.write_bytes(b'img1')
+        self.assertEqual(library.existing_poster(film), named)
+        folder = film / 'folder.png'; folder.write_bytes(b'img2')
+        self.assertEqual(library.existing_poster(film), folder)
+        poster = film / 'poster.jpg'; poster.write_bytes(b'img3')
+        self.assertEqual(library.existing_poster(film), poster)
+        poster.unlink()
+        poster.symlink_to(folder)
+        self.assertEqual(library.existing_poster(film), folder)
+
     def test_cancel_scan(self):
         self.media()
         with self.assertRaises(InterruptedError): library.scan_library(self.roots, active=lambda: False)

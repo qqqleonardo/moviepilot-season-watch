@@ -29,7 +29,7 @@ except ImportError:
     EventType = None
 
 from .engine import Engine
-from .library import existing_theme, roots_from_config
+from .library import MAX_POSTER, existing_poster, existing_theme, roots_from_config
 
 DEFAULTS = {'enabled': False, 'watch_transfer': True, 'preview': True, 'auto_download': False, 'movie_paths': '',
             'tv_paths': '', 'tv_theme_location': 'root', 'cron': '0 */6 * * *', 'max_downloads': 3,
@@ -84,7 +84,7 @@ class ThemeMusic(_PluginBase):
     plugin_name = '影视主题音乐'
     plugin_desc = '按 TMDB ID 匹配 ThemerrDB 标志性配乐，试听、手动指定及下载到媒体目录。'
     plugin_icon = ''
-    plugin_version = '0.1.1'
+    plugin_version = '0.1.2'
     plugin_author = 'qqqleonardo'
     author_url = 'https://github.com/qqqleonardo'
     plugin_config_prefix = 'thememusic_'
@@ -259,6 +259,16 @@ class ThemeMusic(_PluginBase):
             except ValueError as e:
                 raise HTTPException(404, str(e))
 
+        def poster_file(ident: str):
+            try:
+                row = require_engine()._row(ident)
+                path = existing_poster(row['path'])
+                if not path or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_POSTER:
+                    raise ValueError('没有可用的本地海报')
+                return FileResponse(path, headers={'Cache-Control': 'private, max-age=300'})
+            except ValueError as e:
+                raise HTTPException(404, str(e))
+
         return [{'path': path, 'endpoint': endpoint, 'methods': methods, 'auth': 'bear',
                  'dependencies': [Depends(get_current_active_superuser)], 'summary': label}
                 for path, endpoint, methods, label in [
@@ -267,4 +277,5 @@ class ThemeMusic(_PluginBase):
                     ('/scan', scan, ['POST'], '只扫描与匹配，不下载'),
                     ('/action', action, ['POST'], '音乐选择与下载'),
                     ('/audio/{ident}', audio, ['GET'], '试听本地音频'),
+                    ('/poster/{ident}', poster_file, ['GET'], '本地海报图片'),
                 ]]

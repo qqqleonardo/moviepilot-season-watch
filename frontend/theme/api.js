@@ -28,5 +28,10 @@ export function client(api, pluginId = 'ThemeMusic') {
       if (!(data instanceof Blob)) throw Error('无法读取本地音频')
       return data
     },
+    async poster(id) {
+      const data = unwrap(await api.get(`${root}/poster/${encodeURIComponent(id)}`, { responseType: 'blob' }))
+      if (!(data instanceof Blob)) throw Error('无法读取本地海报')
+      return data
+    },
   }
 }

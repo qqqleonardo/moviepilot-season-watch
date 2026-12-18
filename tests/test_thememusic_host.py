@@ -58,7 +58,7 @@ class HostTest(unittest.TestCase):
         return self.client.post('/api/v1/plugin/ThemeMusic'+route,json=data,headers=self.headers)
 
     def test_all_routes_require_admin(self):
-        for path, method in [('/state','get'),('/settings','get'),('/scan','post'),('/action','post'),('/audio/foo','get')]:
+        for path, method in [('/state','get'),('/settings','get'),('/scan','post'),('/action','post'),('/audio/foo','get'),('/poster/foo','get')]:
             result=getattr(self.client,method)('/api/v1/plugin/ThemeMusic'+path)
             self.assertEqual(result.status_code,403)
 
@@ -82,6 +82,9 @@ class HostTest(unittest.TestCase):
         self.assertEqual(self.get('/audio/'+ident).content,b'local music')
         (p/'theme.mp3').unlink();(p/'theme.mp3').symlink_to(p/'movie.nfo')
         self.assertEqual(self.get('/audio/'+ident).status_code,404)
+        (p/'poster.jpg').write_bytes(b'fakejpg')
+        self.assertTrue(self.get('/state').json()['items'][0]['has_local_poster'])
+        self.assertEqual(self.get('/poster/'+ident).content,b'fakejpg')
 
     def test_invalid_config_keeps_settings_reachable(self):
         self.plugin.init_plugin({'movie_paths':'/does-not-exist'})

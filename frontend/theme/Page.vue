@@ -8,18 +8,60 @@ const emit = defineEmits(['switch', 'close', 'layout'])
 const api = client(props.api, props.pluginId || 'ThemeMusic')
 const data = ref(null), loading = ref(false), error = ref(''), note = ref(''), pending = ref(false)
 const page = ref(1), search = ref(''), filter = ref('all'), posterStage = ref({})
+const localPosters = ref({}), localPosterFailed = ref({})
 const editId = ref(''), link = ref(''), localAudio = ref(''), audioTitle = ref('')
 const busy = computed(() => pending.value || data.value?.progress.busy)
-let timer, alive = true, request = 0, audioRequest = 0
+let timer, alive = true, request = 0, audioRequest = 0, posterRequest = 0
 
-function posterSrc(path) {
+function clearLocalPosters(keepIds = null) {
+  const next = {}
+  for (const [id, url] of Object.entries(localPosters.value)) {
+    if (keepIds && keepIds.has(id)) next[id] = url
+    else URL.revokeObjectURL(url)
+  }
+  localPosters.value = next
+}
+
+async function syncLocalPosters(items) {
+  const seq = ++posterRequest
+  const keep = new Set(items.filter(r => r.has_local_poster).map(r => r.id))
+  clearLocalPosters(keep)
+  const missing = items.filter(r => r.has_local_poster && !localPosters.value[r.id] && !localPosterFailed.value[r.id])
+  await Promise.all(missing.map(async row => {
+    try {
+      const blob = await api.poster(row.id)
+      if (!alive || seq !== posterRequest) return
+      localPosters.value = { ...localPosters.value, [row.id]: URL.createObjectURL(blob) }
+    } catch {
+      if (alive && seq === posterRequest) {
+        localPosterFailed.value = { ...localPosterFailed.value, [row.id]: true }
+      }
+    }
+  }))
+}
+
+function posterSrc(row) {
+  if (localPosters.value[row.id]) return localPosters.value[row.id]
+  if (row.has_local_poster && !localPosterFailed.value[row.id]) return ''
+  const path = row.poster
+  if (!path) return ''
   const stage = posterStage.value[path] || 0
   if (stage === 0) return poster(path)
   if (stage === 1) return posterProxy(path)
   return ''
 }
 
-function onPosterError(path) {
+function onPosterError(row) {
+  if (localPosters.value[row.id]) {
+    URL.revokeObjectURL(localPosters.value[row.id])
+    const next = { ...localPosters.value }
+    delete next[row.id]
+    localPosters.value = next
+    localPosterFailed.value = { ...localPosterFailed.value, [row.id]: true }
+    return
+  }
+  const path = row.poster
+  if (!path) return
   const stage = posterStage.value[path] || 0
   posterStage.value = { ...posterStage.value, [path]: stage + 1 }
 }
@@ -32,6 +74,7 @@ async function load(silent = false) {
     const next = await api.state(page.value, search.value.trim(), filter.value)
     if (!alive || seq !== request) return
     data.value = next; page.value = next.page; error.value = ''
+    syncLocalPosters(next.items)
     if (next.progress.busy) timer = setTimeout(() => load(true), 1500)
   } catch (e) { if (alive && seq === request) error.value = e.message || '读取失败' }
   finally { if (alive && seq === request) loading.value = false }
@@ -80,7 +123,7 @@ async function removeLocal(row) {
 }
 
 onMounted(() => { emit('layout', { maxWidth: '82rem' }); load() })
-onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio() })
+onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio(); clearLocalPosters() })
 </script>
 
 <template>
@@ -152,15 +195,15 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio() })
           <article v-for="row in data.items" :key="row.id" class="tm-card" :class="`is-${row.display_state}`">
             <div class="tm-card-top">
               <img
-                v-if="posterSrc(row.poster)"
-                :key="`${row.id}-${posterStage[row.poster] || 0}`"
-                :src="posterSrc(row.poster)"
+                v-if="posterSrc(row)"
+                :key="`${row.id}-${posterSrc(row)}`"
+                :src="posterSrc(row)"
                 :alt="`${row.title} 海报`"
                 width="68"
                 height="102"
                 loading="lazy"
                 referrerpolicy="no-referrer"
-                @error="onPosterError(row.poster)"
+                @error="onPosterError(row)"
               />
               <div v-else class="tm-poster"><Icon name="music" :size="22" /></div>
               <div class="tm-card-info">

@@ -1,14 +1,36 @@
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime
 from time import time
 from zoneinfo import ZoneInfo
 
 from .download import download, runtime_status
-from .library import check_directory, delete_themes, existing_theme, scan_library, scope_key, youtube_url
+from .library import check_directory, delete_themes, existing_poster, existing_theme, scan_library, scope_key, youtube_url
 from .provider import lookup
 from .store import Store
+
+POSTER_PATH_RE = re.compile(
+    r'(?:https://(?:image\.tmdb\.org|media\.themoviedb\.org)/t/p/[A-Za-z0-9]+)?'
+    r'(/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp))'
+)
+
+
+def _host_poster(kind, tmdb_id):
+    try:
+        from app.chain.media import MediaChain
+        from app.schemas.types import MediaSource, MediaType
+
+        mtype = MediaType.TV if kind == 'tv' else MediaType.MOVIE
+        media = MediaChain().recognize_media(
+            mtype=mtype, media_source=MediaSource.TMDB, media_id=str(tmdb_id), cache=True,
+        )
+        raw = media.get('poster_path') if isinstance(media, dict) else getattr(media, 'poster_path', None)
+        match = POSTER_PATH_RE.fullmatch(str(raw or '').strip())
+        return match.group(1) if match else ''
+    except Exception:
+        return ''
 
 
 class Engine:
@@ -120,6 +142,9 @@ class Engine:
                 raise InterruptedError()
             self.progress.update(done=i, message='匹配：' + row['title'])
             if row['ignored'] or row['has_file']:
+                if row['has_file'] and not row['poster'] and not existing_poster(row['path']):
+                    if fallback_poster := _host_poster(row['kind'], row['tmdb_id']):
+                        self.store.update(row['id'], poster=fallback_poster)
                 continue
             if not row['manual_url']:
                 key = f'{row["kind"]}:{row["tmdb_id"]}'
@@ -188,7 +213,13 @@ class Engine:
                   and (status == 'all' or status == r['display_state'])]
         pages = max(1, (len(wanted)+11)//12)
         page = max(1, min(int(page), pages))
-        return {'items': wanted[(page-1)*12:page*12], 'total': len(wanted), 'page': page, 'pages': pages,
+        page_items = wanted[(page-1)*12:page*12]
+        for r in page_items:
+            try:
+                r['has_local_poster'] = bool(existing_poster(r['path']))
+            except OSError:
+                r['has_local_poster'] = False
+        return {'items': page_items, 'total': len(wanted), 'page': page, 'pages': pages,
                 'stats': stats, 'progress': dict(self.progress), 'preview': self.config['preview'],
                 'runtime': runtime_status(), 'report': self.store.meta('report:'+self.scope),
                 'warnings': self.store.meta('warnings:'+self.scope) or {'total': 0, 'items': []}}
