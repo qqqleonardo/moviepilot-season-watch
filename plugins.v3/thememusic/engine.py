@@ -197,10 +197,12 @@ class Engine:
         except Exception as e:
             self.store.update(ident, state='error', retry_at=time()+21600, note=str(e))
 
-    def listing(self, page=1, search='', status='all'):
+    def listing(self, page=1, search='', status='all', kind='all'):
         rows = self.store.rows(self.scope)
-        stats = {'total': len(rows), 'existing': 0, 'downloaded': 0, 'matched': 0, 'missing': 0, 'error': 0, 'ignored': 0, 'new': 0, 'downloading': 0}
+        stats = {'total': len(rows), 'movie': 0, 'tv': 0, 'existing': 0, 'downloaded': 0, 'matched': 0, 'missing': 0, 'error': 0, 'ignored': 0, 'new': 0, 'downloading': 0}
         for r in rows:
+            if r['kind'] in ('movie', 'tv'):
+                stats[r['kind']] += 1
             r['display_state'] = (
                 'ignored' if r['ignored']
                 else 'downloaded' if r['has_file'] and r['state'] == 'downloaded'
@@ -211,8 +213,10 @@ class Engine:
             stats[r['display_state']] = stats.get(r['display_state'], 0) + 1
             r['source'] = '手动选择' if r['manual_url'] else 'ThemerrDB'
             r['play_url'] = r['manual_url'] or r['url']
+        kind = kind if kind in ('movie', 'tv') else 'all'
         wanted = [r for r in rows if (not search or search.casefold() in (r['title']+' '+r['year']+' '+str(r['tmdb_id'])).casefold())
-                  and (status == 'all' or status == r['display_state'])]
+                  and (status == 'all' or status == r['display_state'])
+                  and (kind == 'all' or kind == r['kind'])]
         pages = max(1, (len(wanted)+11)//12)
         page = max(1, min(int(page), pages))
         page_items = wanted[(page-1)*12:page*12]

@@ -10,8 +10,10 @@ for (const shape of [v=>v, v=>({success:true,message:'',data:v}), v=>({status:20
       calls.push([path, options]);
       return shape(path.endsWith('/settings')?{config:{preview:true}}:(path.includes('/audio/')||path.includes('/poster/'))?new Blob(['test']):state)
     },post:async (path,data)=>{calls.push([path,data]);return shape({accepted:true})}},'ThemeMusic')
-    assert.deepEqual(await api.state(2,'Film','missing'),state)
-    assert.deepEqual(calls[0][1].params,{page:2,search:'Film',status:'missing'})
+    assert.deepEqual(await api.state(2,'Film','missing','tv'),state)
+    assert.deepEqual(calls[0][1].params,{page:2,search:'Film',status:'missing',kind:'tv'})
+    assert.deepEqual(await api.state(1,'','all'),state)
+    assert.deepEqual(calls[1][1].params,{page:1,search:'',status:'all',kind:'all'})
     assert.equal((await api.settings()).config.preview,true)
     assert.equal((await api.audio('abc')).size,4)
     assert.equal((await api.poster('abc')).size,4)

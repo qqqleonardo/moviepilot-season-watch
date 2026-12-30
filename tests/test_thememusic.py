@@ -287,6 +287,30 @@ class EngineTest(LibraryTest):
         self.assertEqual(self.engine.listing(search='Movie 13')['total'],1)
         self.assertEqual(self.engine.listing(status='missing')['total'],0)
 
+    def test_kind_filter_and_counts(self):
+        self.media('Inception', 'movie', 27205)
+        self.media('Interstellar', 'movie', 157336)
+        show = self.media('Breaking Bad', 'tv', 1396)
+        (show / 'theme.mp3').write_bytes(b'existing')
+        self.engine.scan()
+
+        all_res = self.engine.listing()
+        self.assertEqual(all_res['total'], 3)
+        self.assertEqual(all_res['stats']['movie'], 2)
+        self.assertEqual(all_res['stats']['tv'], 1)
+
+        movies = self.engine.listing(kind='movie')
+        self.assertEqual(movies['total'], 2)
+        self.assertEqual({r['kind'] for r in movies['items']}, {'movie'})
+        self.assertEqual(movies['stats']['total'], 3)
+
+        tv = self.engine.listing(kind='tv', status='existing')
+        self.assertEqual(tv['total'], 1)
+        self.assertEqual(tv['items'][0]['title'], 'Breaking Bad')
+
+        self.assertEqual(self.engine.listing(kind='tv', status='matched')['total'], 0)
+        self.assertEqual(self.engine.listing(kind='invalid')['total'], 3)
+
     def test_atomic_no_clobber(self):
         p = self.media(); source=p/'.download';source.write_bytes(b'new music')
         self.assertTrue(downloads.publish(source,p,self.roots,'movie',threading.Event()))

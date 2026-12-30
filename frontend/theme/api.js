@@ -11,8 +11,8 @@ export function unwrap(value) {
 export function client(api, pluginId = 'ThemeMusic') {
   const root = `plugin/${encodeURIComponent(pluginId)}`
   return {
-    async state(page, search, status) {
-      const data = unwrap(await api.get(`${root}/state`, { params: { page, search, status } }))
+    async state(page, search, status, kind = 'all') {
+      const data = unwrap(await api.get(`${root}/state`, { params: { page, search, status, kind } }))
       if (!Array.isArray(data?.items) || !data.stats || !data.progress) throw Error('名单响应格式不正确，请检查已安装插件版本')
       return data
     },

@@ -84,7 +84,7 @@ class ThemeMusic(_PluginBase):
     plugin_name = '影视主题音乐'
     plugin_desc = '按 TMDB ID 匹配 ThemerrDB 标志性配乐，试听、手动指定及下载到媒体目录。'
     plugin_icon = ''
-    plugin_version = '0.1.3'
+    plugin_version = '0.1.4'
     plugin_author = 'qqqleonardo'
     author_url = 'https://github.com/qqqleonardo'
     plugin_config_prefix = 'thememusic_'
@@ -210,8 +210,8 @@ class ThemeMusic(_PluginBase):
                 raise HTTPException(400, self._error or '插件尚未初始化')
             return self._engine
 
-        def state(page: int = 1, search: str = '', status: str = 'all'):
-            return require_engine().listing(page, search[:200], status)
+        def state(page: int = 1, search: str = '', status: str = 'all', kind: str = 'all'):
+            return require_engine().listing(page, search[:200], status, kind)
 
         def settings():
             return {'config': dict(self._config), 'error': self._error}

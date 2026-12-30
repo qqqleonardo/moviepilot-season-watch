@@ -72,6 +72,9 @@ class HostTest(unittest.TestCase):
             self.plugin._engine.worker.join(5)
         data=self.get('/state').json()
         self.assertEqual(data['total'],1); self.assertFalse(data['progress']['busy'])
+        self.assertEqual(data['stats']['movie'],1); self.assertEqual(data['stats']['tv'],0)
+        self.assertEqual(self.get('/state',params={'kind':'movie'}).json()['total'],1)
+        self.assertEqual(self.get('/state',params={'kind':'tv'}).json()['total'],0)
         ident=data['items'][0]['id']
         self.assertEqual(self.post('/action',{'id':ident,'action':'download'}).status_code,400)
         self.assertEqual(self.post('/action',{'id':ident,'action':'ignore','ignored':True}).status_code,200)

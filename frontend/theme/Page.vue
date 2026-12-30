@@ -7,7 +7,7 @@ const props = defineProps({ api: { type: [Object, Function], required: true }, p
 const emit = defineEmits(['switch', 'close', 'layout'])
 const api = client(props.api, props.pluginId || 'ThemeMusic')
 const data = ref(null), loading = ref(false), error = ref(''), note = ref(''), pending = ref(false)
-const page = ref(1), search = ref(''), filter = ref('all'), posterStage = ref({})
+const page = ref(1), search = ref(''), filter = ref('all'), kind = ref('all'), posterStage = ref({})
 const localPosters = ref({}), localPosterFailed = ref({})
 const editId = ref(''), link = ref(''), localAudio = ref(''), audioTitle = ref('')
 const busy = computed(() => pending.value || data.value?.progress.busy)
@@ -71,7 +71,7 @@ async function load(silent = false) {
   const seq = ++request
   if (!silent) loading.value = true
   try {
-    const next = await api.state(page.value, search.value.trim(), filter.value)
+    const next = await api.state(page.value, search.value.trim(), filter.value, kind.value)
     if (!alive || seq !== request) return
     data.value = next; page.value = next.page; error.value = ''
     syncLocalPosters(next.items)
@@ -162,6 +162,11 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio(); clearLocalP
               <input v-model="search" type="search" aria-label="搜索影视" placeholder="搜索片名、年份或 TMDB ID…" @keyup.enter="find" />
               <button v-if="search" type="button" class="tm-search-clear" title="清空搜索" aria-label="清空搜索" @click="clearSearch"><Icon name="close" :size="14" /></button>
             </label>
+            <select v-model="kind" aria-label="影视类型" @change="find">
+              <option value="all">全部类型</option>
+              <option value="movie">电影{{ typeof data.stats.movie === 'number' ? ` (${data.stats.movie})` : '' }}</option>
+              <option value="tv">电视剧{{ typeof data.stats.tv === 'number' ? ` (${data.stats.tv})` : '' }}</option>
+            </select>
             <select v-model="filter" aria-label="音乐状态" @change="find">
               <option value="all">全部状态</option>
               <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
