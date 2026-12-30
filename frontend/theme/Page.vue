@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { client } from './api.js'
 import { Styles, Icon, labels, poster, posterProxy } from './ui.js'
 
@@ -9,7 +9,7 @@ const api = client(props.api, props.pluginId || 'ThemeMusic')
 const data = ref(null), loading = ref(false), error = ref(''), note = ref(''), pending = ref(false)
 const page = ref(1), search = ref(''), filter = ref('all'), kind = ref('all'), posterStage = ref({})
 const localPosters = ref({}), localPosterFailed = ref({})
-const editId = ref(''), link = ref(''), localAudio = ref(''), audioTitle = ref('')
+const editId = ref(''), link = ref(''), localAudio = ref(''), audioTitle = ref(''), audioId = ref(''), audioLoading = ref(false), audioEl = ref(null)
 const busy = computed(() => pending.value || data.value?.progress.busy)
 let timer, alive = true, request = 0, audioRequest = 0, posterRequest = 0
 
@@ -86,8 +86,9 @@ function flip(n) { page.value = n; editId.value = ''; stopAudio(); load() }
 
 function stopAudio() {
   audioRequest++
+  audioEl.value?.pause()
   if (localAudio.value) URL.revokeObjectURL(localAudio.value)
-  localAudio.value = ''; audioTitle.value = ''
+  localAudio.value = ''; audioTitle.value = ''; audioId.value = ''; audioLoading.value = false
 }
 
 async function act(fn, message) {
@@ -99,13 +100,39 @@ async function act(fn, message) {
 }
 
 async function listen(row) {
-  stopAudio()
-  const seq = audioRequest
+  const seq = ++audioRequest
+  const prevTitle = audioTitle.value
+  const prevId = audioId.value
+  audioEl.value?.pause()
+  audioTitle.value = row.title
+  audioId.value = row.id
+  audioLoading.value = true
   try {
     const blob = await api.audio(row.id)
     if (!alive || seq !== audioRequest) return
-    localAudio.value = URL.createObjectURL(blob); audioTitle.value = row.title
-  } catch (e) { if (alive) error.value = e.message || '试听失败' }
+    const prevUrl = localAudio.value
+    const nextUrl = URL.createObjectURL(blob)
+    localAudio.value = nextUrl
+    audioLoading.value = false
+    if (prevUrl) URL.revokeObjectURL(prevUrl)
+    await nextTick()
+    if (!alive || seq !== audioRequest) return
+    if (audioEl.value) {
+      audioEl.value.load()
+      audioEl.value.play().catch(() => {})
+    }
+  } catch (e) {
+    if (!alive || seq !== audioRequest) return
+    audioLoading.value = false
+    if (localAudio.value) {
+      audioTitle.value = prevTitle
+      audioId.value = prevId
+    } else {
+      audioTitle.value = ''
+      audioId.value = ''
+    }
+    error.value = e.message || '试听失败'
+  }
 }
 
 function edit(row) { editId.value = editId.value === row.id ? '' : row.id; link.value = row.manual_url || row.play_url || '' }
@@ -118,7 +145,7 @@ async function saveSource(row) {
 async function removeLocal(row) {
   if (busy.value || data.value?.preview) return
   if (!window.confirm(`确定删除「${row.title}」的本地主题音乐文件吗？此操作无法撤销。`)) return
-  if (audioTitle.value === row.title) stopAudio()
+  if (audioId.value === row.id) stopAudio()
   await act(() => api.action(row.id, 'delete'), '已删除本地主题音乐')
 }
 
@@ -190,12 +217,6 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio(); clearLocalP
           <p>插件不自动改动容器。安装步骤见仓库「主题音乐」说明。</p>
         </details>
 
-        <div v-if="localAudio" class="tm-player">
-          <div class="tm-player-title"><Icon name="music" :size="16" /><span>正在试听：{{ audioTitle }}</span></div>
-          <audio :key="localAudio" :src="localAudio" controls autoplay />
-          <button type="button" class="tm-secondary" @click="stopAudio">关闭试听</button>
-        </div>
-
         <div v-if="data.items.length" class="tm-grid">
           <article v-for="row in data.items" :key="row.id" class="tm-card" :class="`is-${row.display_state}`">
             <div class="tm-card-top">
@@ -224,7 +245,7 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio(); clearLocalP
               </div>
             </div>
             <div class="tm-card-buttons">
-              <button v-if="row.has_file" type="button" class="tm-btn-soft" @click="listen(row)"><Icon name="play" :size="13" />试听本地</button>
+              <button v-if="row.has_file" type="button" class="tm-btn-soft" :class="{ 'is-active': audioId === row.id }" @click="listen(row)"><Icon name="play" :size="13" />试听本地</button>
               <button v-if="row.has_file" type="button" class="tm-btn-danger" :disabled="busy || data.preview" :title="data.preview ? '预览模式不删除本地文件' : '删除本地主题音乐'" @click="removeLocal(row)"><Icon name="trash" :size="13" />删除</button>
               <a v-if="row.play_url" class="tm-btn-outline" :href="row.play_url" target="_blank" rel="noopener noreferrer">试听来源 ↗</a>
               <button type="button" class="tm-btn-outline" :class="{ 'is-active': editId === row.id }" :disabled="busy" @click="edit(row)"><Icon name="link" :size="13" />指定链接</button>
@@ -268,5 +289,13 @@ onUnmounted(() => { alive = false; clearTimeout(timer); stopAudio(); clearLocalP
         </details>
       </template>
     </main>
+    <footer v-if="localAudio || audioLoading" class="tm-player" role="region" aria-label="本地音频试听">
+      <div class="tm-player-title" :title="audioTitle">
+        <Icon name="music" :size="16" />
+        <span>{{ audioLoading ? '正在加载：' : '正在试听：' }}{{ audioTitle }}</span>
+      </div>
+      <audio ref="audioEl" :src="localAudio || undefined" controls />
+      <button type="button" class="tm-secondary" @click="stopAudio">关闭试听</button>
+    </footer>
   </section>
 </template>
